@@ -164,6 +164,29 @@ a { color: var(--accent); }
 .tpl-detail { display: flex; flex-direction: column; gap: 14px; background: var(--wall); border-radius: 10px; padding: 16px; }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #111B21; color: #fff; padding: 12px 18px; border-radius: 10px; font-size: 14px; z-index: 30; max-width: 600px; }
 
+/* ---------- WhatsApp calling ---------- */
+.btn-call { height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid #00A884; background: #00A884; color: #fff; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.btn-call:hover:not(:disabled) { background: #008F6F; }
+.btn-call:disabled { opacity: 0.55; cursor: not-allowed; }
+.bubble-call { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; color: #0B141A; }
+.bubble-call svg { color: #00A884; flex-shrink: 0; }
+.call-overlay { position: fixed; top: 18px; right: 24px; z-index: 40; background: #111B21; color: #fff; border-radius: 16px; padding: 14px 18px; box-shadow: 0 12px 32px rgba(0, 0, 0, .35); display: flex; align-items: center; gap: 18px; min-width: 340px; max-width: 480px; border: 1px solid rgba(255, 255, 255, .1); }
+.call-overlay.ringing { animation: call-pulse 1.6s ease-in-out infinite; }
+@keyframes call-pulse { 0%, 100% { box-shadow: 0 12px 32px rgba(0, 168, 132, .25); } 50% { box-shadow: 0 12px 38px rgba(0, 168, 132, .6); } }
+.call-info { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; cursor: pointer; }
+.call-avatar { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 15px; flex-shrink: 0; }
+.call-name { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.call-sub { font-size: 12.5px; color: #AEBAC1; margin-top: 2px; }
+.call-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.call-btn { height: 36px; padding: 0 14px; border-radius: 999px; border: none; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: #fff; }
+.call-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.call-btn-accept { background: #00A884; }
+.call-btn-accept:hover:not(:disabled) { background: #06CF9C; }
+.call-btn-reject { background: #EA0038; }
+.call-btn-reject:hover:not(:disabled) { background: #FF2E5B; }
+.call-btn-mute { background: #2A3942; }
+.call-btn-mute.on { background: #E9A800; color: #111B21; }
+
 /* ---------- smaller screens ---------- */
 @media (max-width: 1500px) { .panel { display: none; } }
 @media (max-width: 1100px) { .chatlist { width: 340px; } .messages { padding: 16px 24px; } .window-badge { display: none; } }

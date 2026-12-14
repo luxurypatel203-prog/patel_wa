@@ -7,10 +7,10 @@ export function issueToken(user) {
 }
 
 /** Returns the active user for a token, or null. */
-export function userFromToken(token) {
+export async function userFromToken(token) {
   try {
     const p = jwt.verify(token, config.jwtSecret)
-    const u = one('SELECT * FROM users WHERE id = ?', p.sub)
+    const u = await one('SELECT * FROM users WHERE id = ?', p.sub)
     if (!u || !u.is_active || u.token_version !== p.v) return null
     return u
   } catch {
@@ -18,12 +18,16 @@ export function userFromToken(token) {
   }
 }
 
-export function requireAuth(req, res, next) {
-  const h = req.headers.authorization || ''
-  const user = h.startsWith('Bearer ') ? userFromToken(h.slice(7)) : null
-  if (!user) return res.status(401).json({ message: 'Unauthenticated.' })
-  req.user = user
-  next()
+export async function requireAuth(req, res, next) {
+  try {
+    const h = req.headers.authorization || ''
+    const user = h.startsWith('Bearer ') ? await userFromToken(h.slice(7)) : null
+    if (!user) return res.status(401).json({ message: 'Unauthenticated.' })
+    req.user = user
+    next()
+  } catch (e) {
+    next(e)
+  }
 }
 
 export const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, is_active: !!u.is_active })

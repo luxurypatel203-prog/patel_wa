@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { IconAttach, IconClock, IconDownload, IconNote, IconPin, IconSend, IconTemplate, IconX, Ticks } from './icons.jsx'
+import { IconAttach, IconClock, IconDownload, IconNote, IconPhone, IconPin, IconSend, IconTemplate, IconX, Ticks } from './icons.jsx'
 import { avatarColors, clockTime, dayLabel, fileSize, initials, windowLeft } from './utils.js'
 
-export default function ChatView({ conversation, messages, team, quickReplies, onSend, onLoadOlder, onUpdate, onOpenTemplates }) {
+export default function ChatView({ conversation, messages, team, quickReplies, onSend, onLoadOlder, onUpdate, onOpenTemplates, onStartCall, onRequestCallPermission, callBusy }) {
   const c = conversation
   const [text, setText] = useState('')
   const [noteMode, setNoteMode] = useState(false)
@@ -77,6 +77,23 @@ export default function ChatView({ conversation, messages, team, quickReplies, o
           <div className="window-badge"><IconClock size={16} />Reply window: {left} left</div>
         ) : (
           <div className="window-badge closed"><IconClock size={16} />Window closed · template only</div>
+        )}
+        <button
+          className="btn-call"
+          disabled={callBusy}
+          onClick={() => onStartCall?.(c)}
+          title="Call customer on WhatsApp (requires customer call permission)"
+        >
+          <IconPhone size={16} /> Call
+        </button>
+        {canFreeForm && (
+          <button
+            className="btn-soft"
+            onClick={() => onRequestCallPermission?.(c)}
+            title="Send WhatsApp Call Permission Request to customer"
+          >
+            Ask call permission
+          </button>
         )}
         <label className="select-wrap">
           <span className="sr-only">Assigned to</span>
@@ -208,6 +225,10 @@ function Content({ m }) {
     }
     case 'reaction':
       return <div className="bubble-text">Reacted {m.body}</div>
+    case 'call':
+      return <div className="bubble-call"><IconPhone size={16} /> <span>{m.body || 'Voice call'}</span></div>
+    case 'call_permission':
+      return <div className="bubble-call"><IconPhone size={16} /> <span>{m.body || 'Call permission request'}</span></div>
     default:
       return <div className="bubble-text">{m.body}</div>
   }

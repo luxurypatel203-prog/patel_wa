@@ -4,3 +4,12 @@ node_modules/
 settings.env
 server/data/
 server/storage/
+server/firebase-service-account.json
+mobile/app/google-services.json
+mobile/.gradle/
+mobile/build/
+mobile/app/build/
+mobile/local.properties
+*.keystore
+*.jks
+*.apk

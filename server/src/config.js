@@ -15,11 +15,18 @@ export const config = {
   port: Number(env.PORT || 8000),
   appUrl: (env.APP_URL || `http://localhost:${env.PORT || 8000}`).replace(/\/$/, ''),
   jwtSecret: env.APP_SECRET_KEY || '',
+  tursoUrl: (env.TURSO_DATABASE_URL || '').trim(),
+  tursoAuthToken: (env.TURSO_AUTH_TOKEN || '').trim(),
   dbFile: path.resolve(root, env.DB_FILE || 'data/inbox.sqlite'),
   storageDir: path.resolve(root, env.STORAGE_DIR || 'storage'),
   webDist: path.resolve(root, env.WEB_DIST || '../web/dist'),
   corsOrigins: (env.CORS_ORIGINS || 'http://localhost:5173').split(',').map((s) => s.trim()).filter(Boolean),
   defaultCountryCode: env.DEFAULT_COUNTRY_CODE || '91',
+
+  firebaseServiceAccountFile: env.FIREBASE_SERVICE_ACCOUNT_FILE
+    ? path.resolve(root, env.FIREBASE_SERVICE_ACCOUNT_FILE)
+    : path.resolve(root, 'firebase-service-account.json'),
+  firebaseServiceAccountJson: env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
 
   // Custom callback URL path for Meta, e.g. /wa/hook-7f3k
   webhookPath: webhookPath(env.WEBHOOK_PATH),

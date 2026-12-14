@@ -16,9 +16,9 @@ if not defined CF (
 )
 
 echo.
-echo  Neeche "https://....trycloudflare.com" wala address aayega.
-echo  Meta Callback URL = wo address + /wa/hook-e3aec649305c
+echo  Permanent Portal URL: https://wa.luxuryescortcallgirl.com
+echo  Meta Callback URL:    https://wa.luxuryescortcallgirl.com/webhook/whatsapp
 echo  Ye window khuli rakhna. Band karoge toh Meta tak messages nahi pahunchenge.
 echo.
-"%CF%" tunnel --url http://localhost:8000
+"%CF%" tunnel run wa-inbox
 pause

@@ -107,3 +107,60 @@ export async function fetchTemplates() {
   }
   return out
 }
+
+// ---- WhatsApp Business Calling API
+
+export function sendCallPermissionRequest(to, bodyText) {
+  return send(to, {
+    type: 'interactive',
+    interactive: {
+      type: 'call_permission_request',
+      action: { name: 'call_permission_request' },
+      body: { text: bodyText || 'We would like to call you on WhatsApp. Please tap Allow to receive our call.' },
+    },
+  })
+}
+
+/** action: pre_accept | accept | reject | terminate */
+export async function callAction(callId, action, sdpAnswer) {
+  const payload = { messaging_product: 'whatsapp', call_id: callId, action }
+  if (sdpAnswer) payload.session = { sdp_type: 'answer', sdp: sdpAnswer }
+  const res = await call(`${base()}/${wa.phoneNumberId}/calls`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return json(res)
+}
+
+/** Initiate an outbound business-initiated WhatsApp voice call with a WebRTC SDP offer. Returns callId (wacid). */
+export async function initiateCall(to, sdpOffer) {
+  const res = await call(`${base()}/${wa.phoneNumberId}/calls`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to,
+      action: 'connect',
+      session: { sdp_type: 'offer', sdp: sdpOffer },
+    }),
+  })
+  const data = await json(res)
+  const callId = data.calls?.[0]?.id
+  if (!callId) throw new Error('WhatsApp did not return a call ID.')
+  return callId
+}
+
+export async function getCallingSettings() {
+  const res = await call(`${base()}/${wa.phoneNumberId}/settings`)
+  return json(res)
+}
+
+export async function updateCallingSettings(calling) {
+  const res = await call(`${base()}/${wa.phoneNumberId}/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ calling }),
+  })
+  return json(res)
+}

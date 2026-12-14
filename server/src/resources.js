@@ -27,7 +27,7 @@ export function verifyMediaSignature(messageId, expires, signature) {
   return expected.length === String(signature).length && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(String(signature)))
 }
 
-export function contactResource(c, withNotes = false) {
+export async function contactResource(c, withNotes = false) {
   const out = {
     id: c.id,
     wa_id: c.wa_id,
@@ -41,16 +41,16 @@ export function contactResource(c, withNotes = false) {
     created_at: c.created_at,
   }
   if (withNotes) {
-    out.notes = all(
+    out.notes = await all(
       `SELECT n.id, n.body, n.created_at, u.name AS user FROM contact_notes n LEFT JOIN users u ON u.id = n.user_id
        WHERE n.contact_id = ? ORDER BY n.id DESC`, c.id)
   }
   return out
 }
 
-export function conversationResource(conv, withNotes = false) {
-  const contact = one('SELECT * FROM contacts WHERE id = ?', conv.contact_id)
-  const assignee = conv.assigned_user_id ? one('SELECT id, name FROM users WHERE id = ?', conv.assigned_user_id) : null
+export async function conversationResource(conv, withNotes = false) {
+  const contact = await one('SELECT * FROM contacts WHERE id = ?', conv.contact_id)
+  const assignee = conv.assigned_user_id ? await one('SELECT id, name FROM users WHERE id = ?', conv.assigned_user_id) : null
   const exp = windowExpiresAt(conv)
   return {
     id: conv.id,
@@ -61,12 +61,12 @@ export function conversationResource(conv, withNotes = false) {
     window_expires_at: exp ? exp.toISOString() : null,
     window_open: isWindowOpen(conv),
     assignee: assignee ? { id: assignee.id, name: assignee.name } : null,
-    contact: contactResource(contact, withNotes),
+    contact: await contactResource(contact, withNotes),
   }
 }
 
-export function messageResource(m) {
-  const user = m.user_id ? one('SELECT id, name FROM users WHERE id = ?', m.user_id) : null
+export async function messageResource(m) {
+  const user = m.user_id ? await one('SELECT id, name FROM users WHERE id = ?', m.user_id) : null
   const payload = m.payload ? JSON.parse(m.payload) : null
   return {
     id: m.id,
@@ -100,6 +100,8 @@ export function previewText(m) {
     case 'location': return 'Location'
     case 'template': return 'Template: ' + (m.body || '')
     case 'reaction': return 'Reaction ' + (m.body || '')
+    case 'call': return m.body || 'Voice call'
+    case 'call_permission': return 'Call permission request'
     default: return m.type
   }
 }

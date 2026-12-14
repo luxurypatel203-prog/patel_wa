@@ -5,6 +5,7 @@ import ChatList from './ChatList.jsx'
 import ChatView from './ChatView.jsx'
 import ContactPanel from './ContactPanel.jsx'
 import { TemplateModal, NewChatModal } from './Modals.jsx'
+import { CallOverlay, useWhatsAppCall } from './CallOverlay.jsx'
 import { IconChat, IconLogout, IconTemplate, IconContacts, IconTeam } from './icons.jsx'
 import { initials } from './utils.js'
 
@@ -25,7 +26,8 @@ export default function Inbox({ user, onLogout }) {
 
   const active = conversations.find((c) => c.id === activeId) || null
 
-  const showError = (e) => { setToast(e.message || String(e)); setTimeout(() => setToast(''), 5000) }
+  const showError = useCallback((e) => { setToast(e.message || String(e)); setTimeout(() => setToast(''), 5000) }, [])
+  const waCall = useWhatsAppCall({ showError })
 
   // ---- load conversation list (re-run on filter/search)
   const loadList = useCallback(async () => {
@@ -104,8 +106,9 @@ export default function Inbox({ user, onLogout }) {
         }
       },
       onConversation: upsertConversation,
+      ...waCall.handlers,
     })
-  }, [])
+  }, [waCall.handlers])
 
   useEffect(() => {
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
@@ -157,6 +160,15 @@ export default function Inbox({ user, onLogout }) {
     } catch (e) { showError(e) }
   }
 
+  const requestCallPermission = async (conv) => {
+    try {
+      const r = await api.post(`/conversations/${conv.id}/call-permission`, {})
+      upsertMessage({ ...r.data, conversation_id: conv.id })
+      if (r.data.status === 'failed') showError(r.data.error || 'Call permission request failed')
+      else showError('Call permission request sent to customer on WhatsApp!')
+    } catch (e) { showError(e) }
+  }
+
   return (
     <div className="app">
       <nav className="rail" aria-label="Main">
@@ -194,6 +206,9 @@ export default function Inbox({ user, onLogout }) {
             onLoadOlder={loadOlder}
             onUpdate={updateConversation}
             onOpenTemplates={() => setModal('template')}
+            onStartCall={waCall.startCall}
+            onRequestCallPermission={requestCallPermission}
+            callBusy={waCall.busy || !!waCall.call}
           />
           <ContactPanel
             conversation={active}
@@ -221,6 +236,18 @@ export default function Inbox({ user, onLogout }) {
         />
       )}
       {modal === 'new' && <NewChatModal onClose={() => setModal(null)} onStart={startChat} />}
+      <CallOverlay
+        call={waCall.call}
+        muted={waCall.muted}
+        busy={waCall.busy}
+        elapsed={waCall.elapsed}
+        remoteAudioRef={waCall.remoteAudioRef}
+        onAccept={waCall.acceptCall}
+        onReject={waCall.rejectCall}
+        onEnd={waCall.endCall}
+        onToggleMute={waCall.toggleMute}
+        onOpenChat={openConversation}
+      />
       {toast && <div className="toast" role="alert">{toast}</div>}
     </div>
   )

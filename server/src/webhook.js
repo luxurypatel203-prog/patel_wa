@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import express from 'express'
 import { config } from './config.js'
 import { handleWebhookValue } from './inbox.js'
+import { handleCallWebhook } from './calls.js'
 
 export const webhookRouter = express.Router()
 
@@ -35,11 +36,18 @@ webhookRouter.post(config.webhookPath, express.raw({ type: '*/*', limit: '5mb' }
 
   for (const entry of body.entry || []) {
     for (const change of entry.changes || []) {
-      if (change.field !== 'messages') continue
-      try {
-        await handleWebhookValue(change.value || {})
-      } catch (e) {
-        console.error('[webhook] failed to handle payload:', e)
+      if (change.field === 'messages') {
+        try {
+          await handleWebhookValue(change.value || {})
+        } catch (e) {
+          console.error('[webhook] failed to handle messages payload:', e)
+        }
+      } else if (change.field === 'calls') {
+        try {
+          await handleCallWebhook(change.value || {})
+        } catch (e) {
+          console.error('[webhook] failed to handle calls payload:', e)
+        }
       }
     }
   }

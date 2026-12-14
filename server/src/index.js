@@ -7,7 +7,7 @@ import cors from 'cors'
 import bcrypt from 'bcryptjs'
 import { Server } from 'socket.io'
 import { config, checkConfig } from './config.js'
-import { one, run } from './db.js'
+import { initDb, isTursoEnabled, one, run } from './db.js'
 import { api } from './api.js'
 import { webhookRouter } from './webhook.js'
 import { userFromToken } from './auth.js'
@@ -19,10 +19,12 @@ if (config.jwtSecret.length < 32) {
 }
 fs.mkdirSync(config.storageDir, { recursive: true })
 
+await initDb()
+
 // First admin login from .env (only when there are no users yet)
-if (one('SELECT COUNT(*) AS n FROM users').n === 0) {
+if ((await one('SELECT COUNT(*) AS n FROM users')).n === 0) {
   if (config.admin.email && config.admin.password.length >= 8) {
-    run('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)',
+    await run('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)',
       config.admin.name, config.admin.email.toLowerCase(), bcrypt.hashSync(config.admin.password, 12), 'admin')
     console.log(`  Admin login created: ${config.admin.email}`)
   } else {
@@ -61,8 +63,8 @@ app.use((err, req, res, next) => {
 // ---- realtime (Socket.io). Clients connect with { auth: { token } }
 const server = http.createServer(app)
 const io = new Server(server, { cors: corsOptions })
-io.use((socket, next) => {
-  const user = userFromToken(socket.handshake.auth?.token || '')
+io.use(async (socket, next) => {
+  const user = await userFromToken(socket.handshake.auth?.token || '')
   if (!user) return next(new Error('unauthorized'))
   socket.data.user = user
   next()
@@ -72,6 +74,7 @@ setIo(io)
 
 server.listen(config.port, () => {
   console.log(`\n  Chat Inbox server running on ${config.appUrl}`)
+  console.log(`  Database:           ${isTursoEnabled() ? 'Turso (cloud libSQL)' : config.dbFile}`)
   console.log(`  Meta callback URL:  ${config.appUrl}${config.webhookPath}`)
   console.log(`  Verify token:       (WHATSAPP_VERIFY_TOKEN in server/settings.env)\n`)
   for (const p of checkConfig()) console.warn('  ! ' + p)
