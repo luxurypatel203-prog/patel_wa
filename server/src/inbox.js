@@ -68,7 +68,9 @@ async function storeIncoming(m, profileName) {
     const cpr = m.interactive?.call_permission_reply
     if (cpr) {
       const resp = cpr.response || 'updated'
-      body = `Call permission: ${resp}${cpr.is_permanent ? ' (permanent)' : ''}`
+      const prefix = cpr.response_source === 'automatic' ? 'Auto callback permission' : 'Call permission'
+      const suffix = cpr.is_permanent ? ' (permanent)' : cpr.response_source === 'automatic' ? ' (7 days)' : ''
+      body = `${prefix}: ${resp}${suffix}`
       type = 'call_permission'
     } else {
       body = m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || ''
@@ -236,7 +238,12 @@ export async function markConversationRead(conv) {
   if (!conv.unread_count) return
   await run('UPDATE conversations SET unread_count = 0 WHERE id = ?', conv.id)
   await emitConversation(conv.id)
-  const last = await one(`SELECT wa_message_id FROM messages WHERE conversation_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`, conv.id)
+  const last = await one(
+    `SELECT wa_message_id FROM messages
+     WHERE conversation_id = ? AND direction = 'in' AND type NOT IN ('call', 'call_permission') AND wa_message_id LIKE 'wamid.%'
+     ORDER BY id DESC LIMIT 1`,
+    conv.id,
+  )
   if (last?.wa_message_id) wa.markAsRead(last.wa_message_id).catch((e) => console.error('[read]', e.message))
 }
 
