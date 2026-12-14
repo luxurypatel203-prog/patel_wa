@@ -8,14 +8,15 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.wapatel.inbox.MainActivity
 import com.wapatel.inbox.R
 import com.wapatel.inbox.call.CallActionReceiver
 
 object NotificationHelper {
-  const val CHANNEL_MESSAGES = "messages_v1"
-  const val CHANNEL_INCOMING_CALL = "calls_ringing_v1"
+  const val CHANNEL_MESSAGES = "messages_v2"
+  const val CHANNEL_INCOMING_CALL = "calls_ringing_v2"
   const val CHANNEL_ONGOING_CALL = "calls_active_v1"
   const val CHANNEL_LIVE_SERVICE = "live_connection_v1"
   const val CALL_NOTIFICATION_ID = 9001
@@ -35,6 +36,7 @@ object NotificationHelper {
     ).apply {
       description = "Alerts for new incoming customer WhatsApp messages"
       enableVibration(true)
+      lockscreenVisibility = Notification.VISIBILITY_PUBLIC
       setSound(
         RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
         AudioAttributes.Builder()
@@ -52,6 +54,7 @@ object NotificationHelper {
       description = "Full-screen ringing alerts for incoming WhatsApp voice calls"
       enableVibration(true)
       lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+      setBypassDnd(true)
       setSound(null, null) // CallRingService manages continuous ringtone cleanly
     }
 
@@ -128,11 +131,28 @@ object NotificationHelper {
       .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setDefaults(NotificationCompat.DEFAULT_ALL)
       .setAutoCancel(true)
       .setContentIntent(pending)
       .build()
 
+    wakeScreenBriefly(context, 4000L)
     nm.notify(conversationId.toInt().coerceAtLeast(100), notification)
+  }
+
+  @Suppress("DEPRECATION")
+  fun wakeScreenBriefly(context: Context, durationMs: Long = 10000L) {
+    runCatching {
+      val pm = context.getSystemService(PowerManager::class.java) ?: return
+      if (!pm.isInteractive) {
+        val wl = pm.newWakeLock(
+          PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+          "wa_inbox:alert_wake",
+        )
+        wl.acquire(durationMs)
+      }
+    }
   }
 
   fun cancelMessageNotification(context: Context, conversationId: Long) {

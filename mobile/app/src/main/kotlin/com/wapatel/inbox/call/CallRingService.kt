@@ -1,6 +1,7 @@
 package com.wapatel.inbox.call
 
 import android.Manifest
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -119,7 +120,45 @@ class CallRingService : Service() {
     private const val EXTRA_PHONE = "phone"
     private const val EXTRA_STATUS = "status"
 
+    @Volatile private var fallbackRingtone: Ringtone? = null
+    @Volatile private var fallbackVibrator: Vibrator? = null
+
+    private fun startFallbackRinging(context: Context) {
+      val appCtx = context.applicationContext
+      runCatching {
+        if (fallbackRingtone == null) {
+          val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+          fallbackRingtone = RingtoneManager.getRingtone(appCtx, uri)?.apply {
+            audioAttributes = AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+              .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isLooping = true
+          }
+        }
+        if (fallbackRingtone?.isPlaying != true) fallbackRingtone?.play()
+      }
+      runCatching {
+        val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          appCtx.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+          @Suppress("DEPRECATION")
+          appCtx.getSystemService(VIBRATOR_SERVICE) as? Vibrator
+        }
+        fallbackVibrator = vib
+        vib?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 500, 700, 1100), 0))
+      }
+    }
+
+    private fun stopFallbackRinging() {
+      runCatching { fallbackRingtone?.stop() }
+      fallbackRingtone = null
+      runCatching { fallbackVibrator?.cancel() }
+      fallbackVibrator = null
+    }
+
     fun startRinging(context: Context, callId: String, convId: Long, name: String, phone: String) {
+      NotificationHelper.wakeScreenBriefly(context, 25000L)
       val i = Intent(context, CallRingService::class.java).apply {
         action = ACTION_START_RINGING
         putExtra(EXTRA_CALL_ID, callId)
@@ -127,10 +166,21 @@ class CallRingService : Service() {
         putExtra(EXTRA_NAME, name)
         putExtra(EXTRA_PHONE, phone)
       }
-      ContextCompat.startForegroundService(context, i)
+      val started = runCatching { ContextCompat.startForegroundService(context, i) }.isSuccess
+      if (!started) {
+        // Android 12+ may reject starting a new mediaPlayback FGS from background while locked.
+        // Fall back to direct high-priority full-screen notification + ringtone/vibration.
+        runCatching {
+          val nm = context.getSystemService(NotificationManager::class.java)
+          val n = NotificationHelper.buildIncomingCallNotification(context, callId, convId, name, phone)
+          nm?.notify(NotificationHelper.CALL_NOTIFICATION_ID, n)
+        }
+        startFallbackRinging(context)
+      }
     }
 
     fun startOngoing(context: Context, callId: String, convId: Long, name: String, status: String) {
+      stopFallbackRinging()
       val i = Intent(context, CallRingService::class.java).apply {
         action = ACTION_START_ONGOING
         putExtra(EXTRA_CALL_ID, callId)
@@ -138,10 +188,21 @@ class CallRingService : Service() {
         putExtra(EXTRA_NAME, name)
         putExtra(EXTRA_STATUS, status)
       }
-      ContextCompat.startForegroundService(context, i)
+      val started = runCatching { ContextCompat.startForegroundService(context, i) }.isSuccess
+      if (!started) {
+        runCatching {
+          val nm = context.getSystemService(NotificationManager::class.java)
+          val n = NotificationHelper.buildOngoingCallNotification(context, callId, convId, name, status)
+          nm?.notify(NotificationHelper.CALL_NOTIFICATION_ID, n)
+        }
+      }
     }
 
     fun stop(context: Context) {
+      stopFallbackRinging()
+      runCatching {
+        context.getSystemService(NotificationManager::class.java)?.cancel(NotificationHelper.CALL_NOTIFICATION_ID)
+      }
       runCatching {
         context.startService(Intent(context, CallRingService::class.java).apply { action = ACTION_STOP })
       }

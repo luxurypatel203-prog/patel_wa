@@ -5,8 +5,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.wapatel.inbox.call.WebRtcCallManager
 import com.wapatel.inbox.data.Prefs
@@ -27,12 +30,41 @@ class LiveInboxService : Service() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var collectorJob: Job? = null
   private var statusJob: Job? = null
+  private var wakeLock: PowerManager.WakeLock? = null
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onCreate() {
     super.onCreate()
     Prefs.init(this)
+    acquireSocketWakeLock()
+    registerNetworkWatcher()
+  }
+
+  private fun acquireSocketWakeLock() {
+    runCatching {
+      if (wakeLock?.isHeld == true) return
+      val pm = getSystemService(PowerManager::class.java) ?: return
+      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wa_inbox:live_socket").apply {
+        setReferenceCounted(false)
+        acquire()
+      }
+    }
+  }
+
+  private fun registerNetworkWatcher() {
+    if (networkCallback != null) return
+    runCatching {
+      val cm = getSystemService(ConnectivityManager::class.java) ?: return
+      val cb = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+          RealtimeClient.forceReconnect()
+        }
+      }
+      cm.registerDefaultNetworkCallback(cb)
+      networkCallback = cb
+    }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -99,6 +131,14 @@ class LiveInboxService : Service() {
   }
 
   override fun onDestroy() {
+    runCatching {
+      networkCallback?.let { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) }
+    }
+    networkCallback = null
+    runCatching {
+      if (wakeLock?.isHeld == true) wakeLock?.release()
+    }
+    wakeLock = null
     collectorJob?.cancel()
     statusJob?.cancel()
     scope.cancel()

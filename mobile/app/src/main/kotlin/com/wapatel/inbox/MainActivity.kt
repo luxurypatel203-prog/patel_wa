@@ -1,11 +1,16 @@
 package com.wapatel.inbox
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -55,6 +60,10 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+      setShowWhenLocked(true)
+      setTurnScreenOn(true)
+    }
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(AndroidColor.parseColor("#0B3B33")),
       navigationBarStyle = SystemBarStyle.light(AndroidColor.WHITE, AndroidColor.WHITE),
@@ -105,6 +114,12 @@ class MainActivity : ComponentActivity() {
             if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
               notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+          }
+        }
+
+        LaunchedEffect(user?.id) {
+          if (user != null) {
+            requestLockScreenReliabilityPermissions()
           }
         }
 
@@ -245,6 +260,37 @@ class MainActivity : ComponentActivity() {
     val callId = intent.getStringExtra(NotificationHelper.EXTRA_CALL_ID)
     if (answer && !callId.isNullOrBlank()) {
       pendingAnswerCallId.value = callId
+    }
+  }
+
+  @SuppressLint("BatteryLife")
+  private fun requestLockScreenReliabilityPermissions() {
+    val pm = getSystemService(PowerManager::class.java)
+    if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName) && !Prefs.promptedBattery) {
+      Prefs.promptedBattery = true
+      runCatching {
+        startActivity(
+          Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName"),
+          ),
+        )
+      }
+      return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      val nm = getSystemService(NotificationManager::class.java)
+      if (nm != null && !nm.canUseFullScreenIntent() && !Prefs.promptedFullScreen) {
+        Prefs.promptedFullScreen = true
+        runCatching {
+          startActivity(
+            Intent(
+              Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+              Uri.parse("package:$packageName"),
+            ),
+          )
+        }
+      }
     }
   }
 }

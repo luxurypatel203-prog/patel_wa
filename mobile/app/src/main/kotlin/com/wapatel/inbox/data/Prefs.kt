@@ -12,6 +12,8 @@ object Prefs {
   private const val KEY_TOKEN = "auth_token"
   private const val KEY_USER = "user_json"
   private const val KEY_FCM_TOKEN = "fcm_token"
+  private const val KEY_PROMPTED_BATTERY = "prompted_battery"
+  private const val KEY_PROMPTED_FULLSCREEN = "prompted_fullscreen"
 
   private lateinit var prefs: SharedPreferences
   private val gson = Gson()
@@ -52,6 +54,14 @@ object Prefs {
   var fcmToken: String?
     get() = prefs.getString(KEY_FCM_TOKEN, null)
     set(value) = prefs.edit().putString(KEY_FCM_TOKEN, value).apply()
+
+  var promptedBattery: Boolean
+    get() = prefs.getBoolean(KEY_PROMPTED_BATTERY, false)
+    set(value) = prefs.edit().putBoolean(KEY_PROMPTED_BATTERY, value).apply()
+
+  var promptedFullScreen: Boolean
+    get() = prefs.getBoolean(KEY_PROMPTED_FULLSCREEN, false)
+    set(value) = prefs.edit().putBoolean(KEY_PROMPTED_FULLSCREEN, value).apply()
 
   fun clearAuth() {
     prefs.edit().remove(KEY_TOKEN).remove(KEY_USER).apply()

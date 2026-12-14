@@ -49,7 +49,9 @@ object RealtimeClient {
       auth = mapOf("token" to token)
       transports = arrayOf("websocket", "polling")
       reconnection = true
+      reconnectionAttempts = Int.MAX_VALUE
       reconnectionDelay = 1500
+      reconnectionDelayMax = 5000
     }
 
     val s = IO.socket(url, opts)
@@ -116,6 +118,18 @@ object RealtimeClient {
 
     socket = s
     s.connect()
+  }
+
+  @Synchronized
+  fun forceReconnect() {
+    val s = socket
+    if (s == null) {
+      ensureConnected()
+      return
+    }
+    if (!s.connected()) {
+      runCatching { s.connect() }
+    }
   }
 
   @Synchronized
