@@ -1,0 +1,227 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api } from './api.js'
+import { subscribeInbox } from './realtime.js'
+import ChatList from './ChatList.jsx'
+import ChatView from './ChatView.jsx'
+import ContactPanel from './ContactPanel.jsx'
+import { TemplateModal, NewChatModal } from './Modals.jsx'
+import { IconChat, IconLogout, IconTemplate, IconContacts, IconTeam } from './icons.jsx'
+import { initials } from './utils.js'
+
+export default function Inbox({ user, onLogout }) {
+  const [filter, setFilter] = useState('all')
+  const [search, setSearch] = useState('')
+  const [conversations, setConversations] = useState([])
+  const [unreadTotal, setUnreadTotal] = useState(0)
+  const [activeId, setActiveId] = useState(null)
+  const [messages, setMessages] = useState({}) // conversationId -> [messages]
+  const [team, setTeam] = useState([])
+  const [templates, setTemplates] = useState([])
+  const [quickReplies, setQuickReplies] = useState([])
+  const [modal, setModal] = useState(null) // 'template' | 'new'
+  const [toast, setToast] = useState('')
+  const activeRef = useRef(null)
+  activeRef.current = activeId
+
+  const active = conversations.find((c) => c.id === activeId) || null
+
+  const showError = (e) => { setToast(e.message || String(e)); setTimeout(() => setToast(''), 5000) }
+
+  // ---- load conversation list (re-run on filter/search)
+  const loadList = useCallback(async () => {
+    try {
+      const qs = new URLSearchParams({ filter, search })
+      const r = await api.get(`/conversations?${qs}`)
+      setConversations(r.data)
+      setUnreadTotal(r.counts?.unread ?? 0)
+    } catch (e) { showError(e) }
+  }, [filter, search])
+
+  useEffect(() => {
+    const t = setTimeout(loadList, search ? 300 : 0)
+    return () => clearTimeout(t)
+  }, [loadList, search])
+
+  useEffect(() => {
+    api.get('/team').then((r) => setTeam(r.data)).catch(() => {})
+    api.get('/templates').then((r) => setTemplates(r.data)).catch(() => {})
+    api.get('/quick-replies').then((r) => setQuickReplies(r.data)).catch(() => {})
+  }, [])
+
+  // ---- open a conversation
+  const openConversation = useCallback(async (id) => {
+    setActiveId(id)
+    try {
+      const r = await api.get(`/conversations/${id}/messages`)
+      setMessages((m) => ({ ...m, [id]: r.data }))
+      await api.post(`/conversations/${id}/read`)
+      setConversations((list) => list.map((c) => (c.id === id ? { ...c, unread_count: 0 } : c)))
+      const full = await api.get(`/conversations/${id}`)
+      upsertConversation(full.data)
+    } catch (e) { showError(e) }
+  }, [])
+
+  const loadOlder = async () => {
+    const list = messages[activeId] || []
+    if (!list.length) return false
+    const r = await api.get(`/conversations/${activeId}/messages?before=${list[0].id}`)
+    if (r.data.length) setMessages((m) => ({ ...m, [activeId]: [...r.data, ...(m[activeId] || [])] }))
+    return r.data.length > 0
+  }
+
+  // ---- merging helpers (used by API replies and realtime events)
+  const upsertConversation = (conv) => {
+    if (!conv) return
+    setConversations((list) => {
+      const old = list.find((c) => c.id === conv.id)
+      const merged = { ...old, ...conv, contact: { ...old?.contact, ...conv.contact } }
+      if (activeRef.current === conv.id) merged.unread_count = 0
+      return [merged, ...list.filter((c) => c.id !== conv.id)].sort((a, b) => (b.last_message_at || '').localeCompare(a.last_message_at || ''))
+    })
+  }
+
+  const upsertMessage = (msg) => {
+    setMessages((m) => {
+      const list = m[msg.conversation_id]
+      if (!list) return m
+      const i = list.findIndex((x) => x.id === msg.id)
+      const next = i >= 0 ? list.map((x) => (x.id === msg.id ? { ...x, ...msg } : x)) : [...list, msg]
+      return { ...m, [msg.conversation_id]: next }
+    })
+  }
+
+  // ---- realtime
+  useEffect(() => {
+    return subscribeInbox({
+      onMessage: (msg, conv) => {
+        upsertMessage(msg)
+        upsertConversation(conv)
+        if (msg.direction === 'in' && activeRef.current === msg.conversation_id && document.visibilityState === 'visible') {
+          api.post(`/conversations/${msg.conversation_id}/read`).catch(() => {})
+        }
+        if (msg.direction === 'in' && document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification(conv?.contact?.display_name || 'New message', { body: msg.body || 'New media message' })
+        }
+      },
+      onConversation: upsertConversation,
+    })
+  }, [])
+
+  useEffect(() => {
+    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
+  }, [])
+
+  useEffect(() => {
+    document.title = unreadTotal ? `(${unreadTotal}) Chat Inbox` : 'Chat Inbox'
+  }, [unreadTotal])
+
+  // ---- actions
+  const send = async (payload) => {
+    try {
+      const r = await api.post(`/conversations/${activeId}/messages`, payload)
+      upsertMessage({ ...r.data, conversation_id: activeId })
+      upsertConversation({ ...active, last_message_at: r.data.created_at, last_message_preview: r.data.body || r.data.file_name || active.last_message_preview })
+      if (r.data.status === 'failed') showError(r.data.error || 'Message failed')
+      return true
+    } catch (e) { showError(e); return false }
+  }
+
+  const updateConversation = async (patch) => {
+    try { upsertConversation((await api.patch(`/conversations/${activeId}`, patch)).data) } catch (e) { showError(e) }
+  }
+
+  const updateContact = async (patch) => {
+    try {
+      const r = await api.patch(`/contacts/${active.contact.id}`, patch)
+      upsertConversation({ ...active, contact: r.data })
+    } catch (e) { showError(e) }
+  }
+
+  const addContactNote = async (body) => {
+    try {
+      const r = await api.post(`/contacts/${active.contact.id}/notes`, { body })
+      upsertConversation({ ...active, contact: r.data })
+    } catch (e) { showError(e) }
+  }
+
+  const syncTemplates = async () => {
+    try { setTemplates((await api.post('/templates/sync')).data) } catch (e) { showError(e) }
+  }
+
+  const startChat = async ({ phone, name }) => {
+    try {
+      const r = await api.post('/conversations', { phone, name })
+      upsertConversation(r.data)
+      await openConversation(r.data.id)
+      setModal('template')
+    } catch (e) { showError(e) }
+  }
+
+  return (
+    <div className="app">
+      <nav className="rail" aria-label="Main">
+        <div className="rail-logo">CI</div>
+        <button className="rail-btn active" aria-label="Chats" title="Chats"><IconChat size={22} /></button>
+        <button className="rail-btn" aria-label="Templates" title="Templates" onClick={() => active ? setModal('template') : showError('Open a chat to send a template')}><IconTemplate size={22} /></button>
+        <button className="rail-btn" aria-label="New chat" title="New chat" onClick={() => setModal('new')}><IconContacts size={22} /></button>
+        <button className="rail-btn" aria-label="Team" title={`Team: ${team.map((t) => t.name).join(', ')}`}><IconTeam size={22} /></button>
+        <div style={{ flex: 1 }} />
+        <button className="rail-btn" aria-label="Log out" title="Log out" onClick={onLogout}><IconLogout size={22} /></button>
+        <div className="rail-me" title={user.name}>{initials(user.name)}</div>
+      </nav>
+
+      <ChatList
+        conversations={conversations}
+        activeId={activeId}
+        onOpen={openConversation}
+        filter={filter}
+        setFilter={setFilter}
+        search={search}
+        setSearch={setSearch}
+        unreadTotal={unreadTotal}
+        onNewChat={() => setModal('new')}
+      />
+
+      {active ? (
+        <>
+          <ChatView
+            key={active.id}
+            conversation={active}
+            messages={messages[active.id] || []}
+            team={team}
+            quickReplies={quickReplies}
+            onSend={send}
+            onLoadOlder={loadOlder}
+            onUpdate={updateConversation}
+            onOpenTemplates={() => setModal('template')}
+          />
+          <ContactPanel
+            conversation={active}
+            messages={messages[active.id] || []}
+            onUpdateContact={updateContact}
+            onAddNote={addContactNote}
+            onOpenTemplates={() => setModal('template')}
+          />
+        </>
+      ) : (
+        <div className="empty-state">
+          <div className="empty-icon"><IconChat size={40} /></div>
+          <h2>Select a chat</h2>
+          <p className="muted">New WhatsApp messages appear here instantly.</p>
+        </div>
+      )}
+
+      {modal === 'template' && active && (
+        <TemplateModal
+          templates={templates}
+          contactName={active.contact.display_name}
+          onSync={syncTemplates}
+          onClose={() => setModal(null)}
+          onSend={async (template_id, params) => { if (await send({ template_id, params })) setModal(null) }}
+        />
+      )}
+      {modal === 'new' && <NewChatModal onClose={() => setModal(null)} onStart={startChat} />}
+      {toast && <div className="toast" role="alert">{toast}</div>}
+    </div>
+  )
+}

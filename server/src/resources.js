@@ -1,0 +1,105 @@
+// Turns database rows into the JSON the web portal / mobile app expects.
+import crypto from 'node:crypto'
+import { config } from './config.js'
+import { all, one } from './db.js'
+
+const WINDOW_MS = 24 * 60 * 60 * 1000
+
+export const displayName = (c) => c.name || c.profile_name || '+' + c.wa_id
+
+export function windowExpiresAt(conv) {
+  return conv.last_incoming_at ? new Date(new Date(conv.last_incoming_at).getTime() + WINDOW_MS) : null
+}
+export const isWindowOpen = (conv) => {
+  const exp = windowExpiresAt(conv)
+  return !!exp && exp.getTime() > Date.now()
+}
+
+// ---- signed media links (so <img>/<audio> work without a login header)
+export function signMedia(messageId, days = 7) {
+  const expires = Math.floor(Date.now() / 1000) + days * 86400
+  const sig = crypto.createHmac('sha256', config.jwtSecret).update(`${messageId}.${expires}`).digest('hex')
+  return `${config.appUrl}/api/media/${messageId}?expires=${expires}&signature=${sig}`
+}
+export function verifyMediaSignature(messageId, expires, signature) {
+  if (!expires || !signature || Number(expires) < Date.now() / 1000) return false
+  const expected = crypto.createHmac('sha256', config.jwtSecret).update(`${messageId}.${expires}`).digest('hex')
+  return expected.length === String(signature).length && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(String(signature)))
+}
+
+export function contactResource(c, withNotes = false) {
+  const out = {
+    id: c.id,
+    wa_id: c.wa_id,
+    phone: '+' + c.wa_id,
+    name: c.name,
+    profile_name: c.profile_name,
+    display_name: displayName(c),
+    labels: JSON.parse(c.labels || '[]'),
+    source: c.source,
+    blocked: !!c.blocked,
+    created_at: c.created_at,
+  }
+  if (withNotes) {
+    out.notes = all(
+      `SELECT n.id, n.body, n.created_at, u.name AS user FROM contact_notes n LEFT JOIN users u ON u.id = n.user_id
+       WHERE n.contact_id = ? ORDER BY n.id DESC`, c.id)
+  }
+  return out
+}
+
+export function conversationResource(conv, withNotes = false) {
+  const contact = one('SELECT * FROM contacts WHERE id = ?', conv.contact_id)
+  const assignee = conv.assigned_user_id ? one('SELECT id, name FROM users WHERE id = ?', conv.assigned_user_id) : null
+  const exp = windowExpiresAt(conv)
+  return {
+    id: conv.id,
+    status: conv.status,
+    unread_count: conv.unread_count,
+    last_message_preview: conv.last_message_preview,
+    last_message_at: conv.last_message_at,
+    window_expires_at: exp ? exp.toISOString() : null,
+    window_open: isWindowOpen(conv),
+    assignee: assignee ? { id: assignee.id, name: assignee.name } : null,
+    contact: contactResource(contact, withNotes),
+  }
+}
+
+export function messageResource(m) {
+  const user = m.user_id ? one('SELECT id, name FROM users WHERE id = ?', m.user_id) : null
+  const payload = m.payload ? JSON.parse(m.payload) : null
+  return {
+    id: m.id,
+    conversation_id: m.conversation_id,
+    direction: m.direction,
+    type: m.type,
+    body: m.body,
+    status: m.status,
+    error: m.error,
+    wa_message_id: m.wa_message_id,
+    reply_to_wa_id: m.reply_to_wa_id,
+    media_url: m.media_path ? signMedia(m.id) : null,
+    media_pending: !!m.media_id && !m.media_path && m.direction === 'in',
+    media_mime: m.media_mime,
+    file_name: m.file_name,
+    file_size: m.file_size,
+    location: m.type === 'location' ? payload?.location ?? null : null,
+    user,
+    created_at: m.created_at,
+  }
+}
+
+export function previewText(m) {
+  switch (m.type) {
+    case 'text': return m.body || ''
+    case 'image': return 'Photo' + (m.body ? ': ' + m.body : '')
+    case 'video': return 'Video' + (m.body ? ': ' + m.body : '')
+    case 'audio': return 'Voice message'
+    case 'document': return m.file_name || 'Document'
+    case 'sticker': return 'Sticker'
+    case 'location': return 'Location'
+    case 'template': return 'Template: ' + (m.body || '')
+    case 'reaction': return 'Reaction ' + (m.body || '')
+    default: return m.type
+  }
+}

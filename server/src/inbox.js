@@ -1,0 +1,230 @@
+// Inbox logic shared by the webhook and the REST API.
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { config } from './config.js'
+import { nowIso, one, run, tx } from './db.js'
+import * as wa from './whatsapp.js'
+import { conversationResource, isWindowOpen, messageResource, previewText } from './resources.js'
+
+// ---------------------------------------------------------------- realtime
+let io = null
+export const setIo = (server) => (io = server)
+
+export function emitMessage(messageId) {
+  const m = one('SELECT * FROM messages WHERE id = ?', messageId)
+  if (!m || !io) return
+  const conv = one('SELECT * FROM conversations WHERE id = ?', m.conversation_id)
+  io.to('inbox').emit('message.saved', { message: messageResource(m), conversation: conversationResource(conv) })
+}
+
+export function emitConversation(conversationId) {
+  const conv = one('SELECT * FROM conversations WHERE id = ?', conversationId)
+  if (conv && io) io.to('inbox').emit('conversation.updated', { conversation: conversationResource(conv) })
+}
+
+export class UserError extends Error {
+  constructor(message, status = 422) {
+    super(message)
+    this.status = status
+  }
+}
+
+const preview = (m) => previewText(m).slice(0, 120)
+
+// ---------------------------------------------------------------- incoming
+
+/** Handle one `value` object from a webhook change (field = messages). */
+export async function handleWebhookValue(value) {
+  const profiles = {}
+  for (const c of value.contacts || []) profiles[c.wa_id] = c.profile?.name || null
+
+  for (const m of value.messages || []) {
+    const id = storeIncoming(m, profiles[m.from])
+    if (id) emitMessage(id)
+  }
+  for (const s of value.statuses || []) applyStatus(s)
+}
+
+function storeIncoming(m, profileName) {
+  if (one('SELECT id FROM messages WHERE wa_message_id = ?', m.id)) return null // Meta may resend
+
+  let type = m.type || 'unsupported'
+  let body = null, mediaId = null, mime = null, fileName = null
+  if (type === 'text') body = m.text?.body || ''
+  else if (['image', 'video', 'audio', 'document', 'sticker'].includes(type)) {
+    const o = m[type] || {}
+    body = o.caption || null; mediaId = o.id || null; mime = o.mime_type || null; fileName = o.filename || null
+  } else if (type === 'location') body = [m.location?.name, m.location?.address].filter(Boolean).join(' ') || null
+  else if (type === 'button') { body = m.button?.text || ''; type = 'text' }
+  else if (type === 'interactive') { body = m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || ''; type = 'text' }
+  else if (type === 'reaction') body = m.reaction?.emoji || ''
+  else body = 'Unsupported message type: ' + type
+
+  const sentAt = m.timestamp ? new Date(Number(m.timestamp) * 1000).toISOString() : nowIso()
+
+  const messageId = tx(() => {
+    run('INSERT OR IGNORE INTO contacts (wa_id, source) VALUES (?, ?)', m.from, 'WhatsApp')
+    const contact = one('SELECT * FROM contacts WHERE wa_id = ?', m.from)
+    if (profileName && contact.profile_name !== profileName) run('UPDATE contacts SET profile_name = ? WHERE id = ?', profileName, contact.id)
+
+    run('INSERT OR IGNORE INTO conversations (contact_id) VALUES (?)', contact.id)
+    const conv = one('SELECT * FROM conversations WHERE contact_id = ?', contact.id)
+
+    const r = run(
+      `INSERT INTO messages (conversation_id, direction, wa_message_id, type, body, media_id, media_mime, file_name, status, reply_to_wa_id, payload, created_at)
+       VALUES (?, 'in', ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)`,
+      conv.id, m.id, type, body, mediaId, mime, fileName, m.context?.id || null, JSON.stringify(m), sentAt)
+
+    run(`UPDATE conversations SET last_incoming_at = ?, last_message_at = ?, last_message_preview = ?,
+         unread_count = unread_count + 1, status = 'open' WHERE id = ?`,
+      sentAt, sentAt, preview({ type, body, file_name: fileName }), conv.id)
+
+    return Number(r.lastInsertRowid)
+  })
+
+  if (mediaId) downloadIncomingMedia(messageId).catch((e) => console.error('[media]', e.message))
+  return messageId
+}
+
+const RANK = { pending: 0, sent: 1, delivered: 2, read: 3 }
+
+function applyStatus(s) {
+  const m = one('SELECT * FROM messages WHERE wa_message_id = ?', s.id || '')
+  if (!m) return
+  if (s.status === 'failed') {
+    const err = s.errors?.[0] || {}
+    run('UPDATE messages SET status = ?, error = ? WHERE id = ?', 'failed',
+      [err.title || 'Failed', err.error_data?.details || err.message].filter(Boolean).join('. '), m.id)
+  } else if (s.status in RANK && RANK[s.status] > (RANK[m.status] ?? -1)) {
+    run('UPDATE messages SET status = ? WHERE id = ?', s.status, m.id)
+  } else return
+  emitMessage(m.id)
+}
+
+const EXT = {
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/3gpp': '3gp',
+  'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/amr': 'amr', 'application/pdf': 'pdf',
+}
+
+function newStoragePath(fileName, mime) {
+  const ext = fileName && fileName.includes('.') ? fileName.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') : EXT[(mime || '').split(';')[0]]
+  const d = new Date()
+  const rel = path.join('whatsapp', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), crypto.randomUUID() + (ext ? '.' + ext : ''))
+  fs.mkdirSync(path.join(config.storageDir, path.dirname(rel)), { recursive: true })
+  return rel
+}
+
+// WhatsApp media links expire, so every incoming file is copied to our own storage.
+async function downloadIncomingMedia(messageId, attempt = 1) {
+  const m = one('SELECT * FROM messages WHERE id = ?', messageId)
+  if (!m?.media_id || m.media_path) return
+  try {
+    const { buffer, mime } = await wa.downloadMedia(m.media_id)
+    const rel = newStoragePath(m.file_name, mime)
+    fs.writeFileSync(path.join(config.storageDir, rel), buffer)
+    run('UPDATE messages SET media_path = ?, media_mime = COALESCE(?, media_mime), file_size = ? WHERE id = ?', rel, mime, buffer.length, messageId)
+    emitMessage(messageId)
+  } catch (e) {
+    if (attempt < 3) return setTimeout(() => downloadIncomingMedia(messageId, attempt + 1), 30000 * attempt)
+    throw e
+  }
+}
+
+// ---------------------------------------------------------------- outgoing
+
+function ensureWindowOpen(conv) {
+  if (!isWindowOpen(conv)) {
+    throw new UserError('The 24-hour reply window is closed for this chat. Send an approved template instead.')
+  }
+}
+
+function createOutgoing(conv, userId, data) {
+  const r = run(
+    `INSERT INTO messages (conversation_id, direction, type, body, media_path, media_mime, file_name, file_size, reply_to_wa_id, payload, status, user_id)
+     VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    conv.id, data.type, data.body ?? null, data.media_path ?? null, data.media_mime ?? null, data.file_name ?? null,
+    data.file_size ?? null, data.reply_to_wa_id ?? null, data.payload ? JSON.stringify(data.payload) : null, userId)
+  const id = Number(r.lastInsertRowid)
+  run('UPDATE conversations SET last_message_at = ?, last_message_preview = ? WHERE id = ?', nowIso(), preview(data), conv.id)
+  return id
+}
+
+async function deliver(messageId, sendFn) {
+  try {
+    const wamid = await sendFn()
+    run('UPDATE messages SET wa_message_id = ?, status = ?, error = NULL WHERE id = ?', wamid, 'sent', messageId)
+  } catch (e) {
+    console.error('[send]', e.message)
+    run('UPDATE messages SET status = ?, error = ? WHERE id = ?', 'failed', e.message, messageId)
+  }
+  emitMessage(messageId)
+  return one('SELECT * FROM messages WHERE id = ?', messageId)
+}
+
+const waIdOf = (conv) => one('SELECT wa_id FROM contacts WHERE id = ?', conv.contact_id).wa_id
+
+export function sendText(conv, userId, text, replyTo) {
+  ensureWindowOpen(conv)
+  const id = createOutgoing(conv, userId, { type: 'text', body: text, reply_to_wa_id: replyTo })
+  return deliver(id, () => wa.sendText(waIdOf(conv), text, replyTo))
+}
+
+/** file = multer file object (already saved to a temp path) */
+export function sendFile(conv, userId, file, caption) {
+  ensureWindowOpen(conv)
+  const mime = file.mimetype || 'application/octet-stream'
+  const type = ['image/jpeg', 'image/png'].includes(mime) ? 'image'
+    : mime.startsWith('video/') ? 'video'
+    : mime.startsWith('audio/') ? 'audio' : 'document'
+
+  const rel = newStoragePath(file.originalname, mime)
+  fs.renameSync(file.path, path.join(config.storageDir, rel))
+
+  const id = createOutgoing(conv, userId, {
+    type, body: caption || null, media_path: rel, media_mime: mime, file_name: file.originalname, file_size: file.size,
+  })
+  return deliver(id, async () => {
+    const mediaId = await wa.uploadMedia(path.join(config.storageDir, rel), mime, file.originalname)
+    run('UPDATE messages SET media_id = ? WHERE id = ?', mediaId, id)
+    return wa.sendMedia(waIdOf(conv), type, mediaId, caption, file.originalname)
+  })
+}
+
+export function templateBody(t) {
+  const comps = JSON.parse(t.components || '[]')
+  return comps.find((c) => c.type === 'BODY')?.text || ''
+}
+export function templateParamCount(t) {
+  return new Set([...templateBody(t).matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((x) => x[1])).size
+}
+
+/** Templates are allowed even when the 24h window is closed. */
+export function sendTemplate(conv, userId, t, params = []) {
+  let text = templateBody(t)
+  params.forEach((v, i) => { text = text.replace(new RegExp(`\\{\\{\\s*${i + 1}\\s*\\}\\}`, 'g'), String(v)) })
+  const id = createOutgoing(conv, userId, { type: 'template', body: text || t.name, payload: { template: t.name, language: t.language, params } })
+  return deliver(id, () => wa.sendTemplate(waIdOf(conv), t.name, t.language, params))
+}
+
+/** Internal note: staff only, never sent to WhatsApp. */
+export function addNote(conv, userId, text) {
+  const r = run(`INSERT INTO messages (conversation_id, direction, type, body, status, user_id) VALUES (?, 'note', 'text', ?, 'sent', ?)`, conv.id, text, userId)
+  const id = Number(r.lastInsertRowid)
+  emitMessage(id)
+  return one('SELECT * FROM messages WHERE id = ?', id)
+}
+
+export async function markConversationRead(conv) {
+  if (!conv.unread_count) return
+  run('UPDATE conversations SET unread_count = 0 WHERE id = ?', conv.id)
+  emitConversation(conv.id)
+  const last = one(`SELECT wa_message_id FROM messages WHERE conversation_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`, conv.id)
+  if (last?.wa_message_id) wa.markAsRead(last.wa_message_id).catch((e) => console.error('[read]', e.message))
+}
+
+export function normalisePhone(phone) {
+  let digits = String(phone).replace(/\D+/g, '')
+  if (digits.length === 10) digits = config.defaultCountryCode + digits
+  return digits.replace(/^0+/, '')
+}

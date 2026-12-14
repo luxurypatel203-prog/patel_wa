@@ -1,0 +1,294 @@
+// REST API used by the web portal and the mobile app. All routes are under /api.
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import express from 'express'
+import multer from 'multer'
+import bcrypt from 'bcryptjs'
+import { config } from './config.js'
+import { all, one, run } from './db.js'
+import { issueToken, publicUser, requireAuth } from './auth.js'
+import * as inbox from './inbox.js'
+import * as wa from './whatsapp.js'
+import { contactResource, conversationResource, messageResource, verifyMediaSignature } from './resources.js'
+
+export const api = express.Router()
+const upload = multer({ dest: os.tmpdir(), limits: { fileSize: 100 * 1024 * 1024 } }) // WhatsApp max = 100 MB
+const json = express.json({ limit: '1mb' })
+
+// wrap async handlers so errors reach the error middleware
+const h = (fn) => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next)
+const bad = (msg, status = 422) => new inbox.UserError(msg, status)
+const str = (v, max = 4096) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+
+// ---------------------------------------------------------------- simple rate limit for login
+const attempts = new Map()
+function loginLimit(req, res, next) {
+  const key = req.ip
+  const now = Date.now()
+  const list = (attempts.get(key) || []).filter((t) => now - t < 60000)
+  if (list.length >= 10) return res.status(429).json({ message: 'Too many attempts. Try again in a minute.' })
+  list.push(now)
+  attempts.set(key, list)
+  next()
+}
+
+// ---------------------------------------------------------------- public
+api.post('/login', json, loginLimit, h(async (req, res) => {
+  const email = str(req.body?.email, 200)
+  const password = typeof req.body?.password === 'string' ? req.body.password : ''
+  const user = one('SELECT * FROM users WHERE email = ?', email)
+  if (!user || !user.is_active || !(await bcrypt.compare(password, user.password_hash))) {
+    throw bad('Wrong email or password.')
+  }
+  res.json({ token: issueToken(user), user: publicUser(user) })
+}))
+
+api.get('/media/:id', (req, res) => {
+  const { expires, signature } = req.query
+  if (!verifyMediaSignature(req.params.id, expires, signature)) return res.sendStatus(403)
+  const m = one('SELECT * FROM messages WHERE id = ?', Number(req.params.id))
+  if (!m?.media_path) return res.sendStatus(404)
+  const file = path.resolve(config.storageDir, m.media_path)
+  if (!file.startsWith(config.storageDir + path.sep) || !fs.existsSync(file)) return res.sendStatus(404)
+  res.setHeader('Content-Type', m.media_mime || 'application/octet-stream')
+  res.setHeader('Cache-Control', 'private, max-age=86400')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  if (m.type === 'document' || !/^(image|video|audio)\//.test(m.media_mime || '')) {
+    res.attachment(m.file_name || path.basename(file))
+  }
+  res.sendFile(file)
+})
+
+// ---------------------------------------------------------------- logged in
+api.use(requireAuth)
+
+api.get('/me', (req, res) => res.json({ user: publicUser(req.user) }))
+api.post('/logout', (req, res) => res.json({ ok: true })) // token is dropped by the client
+api.post('/logout-all', (req, res) => {
+  run('UPDATE users SET token_version = token_version + 1 WHERE id = ?', req.user.id)
+  res.json({ ok: true })
+})
+
+api.post('/devices', json, (req, res) => {
+  const token = str(req.body?.token, 512)
+  if (!token) throw bad('token is required')
+  run(`INSERT INTO device_tokens (user_id, token, platform) VALUES (?, ?, ?)
+       ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, platform = excluded.platform`,
+  req.user.id, token, str(req.body?.platform, 20) || null)
+  res.json({ ok: true })
+})
+
+// ---- conversations
+const findConv = (id) => {
+  const c = one('SELECT * FROM conversations WHERE id = ?', Number(id))
+  if (!c) throw bad('Chat not found.', 404)
+  return c
+}
+
+api.get('/conversations', (req, res) => {
+  const where = ['c.last_message_at IS NOT NULL']
+  const params = []
+  switch (req.query.filter) {
+    case 'unread': where.push('c.unread_count > 0'); break
+    case 'mine': where.push('c.assigned_user_id = ?'); params.push(req.user.id); break
+    case 'unassigned': where.push('c.assigned_user_id IS NULL'); break
+    case 'expired': where.push(`(c.last_incoming_at IS NULL OR c.last_incoming_at < ?)`); params.push(new Date(Date.now() - 86400000).toISOString()); break
+    case 'resolved': where.push(`c.status = 'resolved'`); break
+  }
+  const search = str(req.query.search, 100)
+  if (search) {
+    const like = `%${search.replace(/[%_]/g, '')}%`
+    const digits = search.replace(/\D+/g, '')
+    where.push(`(c.last_message_preview LIKE ? OR ct.name LIKE ? OR ct.profile_name LIKE ?
+      OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.body LIKE ?)
+      ${digits ? 'OR ct.wa_id LIKE ?' : ''})`)
+    params.push(like, like, like, like)
+    if (digits) params.push(`%${digits}%`)
+  }
+  const page = Math.max(1, Number(req.query.page) || 1)
+  const rows = all(
+    `SELECT c.* FROM conversations c JOIN contacts ct ON ct.id = c.contact_id
+     WHERE ${where.join(' AND ')} ORDER BY c.last_message_at DESC LIMIT 30 OFFSET ?`, ...params, (page - 1) * 30)
+  res.json({
+    data: rows.map((c) => conversationResource(c)),
+    counts: { unread: one('SELECT COUNT(*) AS n FROM conversations WHERE unread_count > 0').n },
+  })
+})
+
+api.post('/conversations', json, (req, res) => {
+  const phone = inbox.normalisePhone(str(req.body?.phone, 30))
+  if (phone.length < 8 || phone.length > 15) throw bad('Enter a valid WhatsApp number with country code.')
+  run('INSERT OR IGNORE INTO contacts (wa_id, name, source) VALUES (?, ?, ?)', phone, str(req.body?.name, 120) || null, 'Added by staff')
+  const contact = one('SELECT * FROM contacts WHERE wa_id = ?', phone)
+  run('INSERT OR IGNORE INTO conversations (contact_id) VALUES (?)', contact.id)
+  const conv = one('SELECT * FROM conversations WHERE contact_id = ?', contact.id)
+  if (!conv.last_message_at) {
+    run(`UPDATE conversations SET last_message_at = ?, last_message_preview = 'New chat', assigned_user_id = ? WHERE id = ?`,
+      new Date().toISOString(), req.user.id, conv.id)
+  }
+  res.json({ data: conversationResource(findConv(conv.id)) })
+})
+
+api.get('/conversations/:id', (req, res) => res.json({ data: conversationResource(findConv(req.params.id), true) }))
+
+api.patch('/conversations/:id', json, (req, res) => {
+  const conv = findConv(req.params.id)
+  const b = req.body || {}
+  if ('assigned_user_id' in b) {
+    if (b.assigned_user_id !== null && !one('SELECT id FROM users WHERE id = ?', Number(b.assigned_user_id))) throw bad('Unknown staff member.')
+    run('UPDATE conversations SET assigned_user_id = ? WHERE id = ?', b.assigned_user_id === null ? null : Number(b.assigned_user_id), conv.id)
+  }
+  if ('status' in b) {
+    if (!['open', 'resolved'].includes(b.status)) throw bad('Invalid status.')
+    run('UPDATE conversations SET status = ? WHERE id = ?', b.status, conv.id)
+  }
+  inbox.emitConversation(conv.id)
+  res.json({ data: conversationResource(findConv(conv.id)) })
+})
+
+api.post('/conversations/:id/read', h(async (req, res) => {
+  await inbox.markConversationRead(findConv(req.params.id))
+  res.json({ ok: true })
+}))
+
+// ---- messages
+api.get('/conversations/:id/messages', (req, res) => {
+  const conv = findConv(req.params.id)
+  const before = Number(req.query.before) || null
+  const rows = all(
+    `SELECT * FROM messages WHERE conversation_id = ? ${before ? 'AND id < ?' : ''} ORDER BY id DESC LIMIT 50`,
+    ...(before ? [conv.id, before] : [conv.id]))
+  res.json({ data: rows.reverse().map(messageResource) })
+})
+
+/**
+ * Send one of:
+ *  text:     { text, reply_to }
+ *  file:     multipart { file, caption }
+ *  template: { template_id, params: [] }
+ *  note:     { note }
+ */
+api.post('/conversations/:id/messages', upload.single('file'), json, h(async (req, res) => {
+  const conv = findConv(req.params.id)
+  const contact = one('SELECT blocked FROM contacts WHERE id = ?', conv.contact_id)
+  const b = req.body || {}
+  try {
+    if (contact.blocked && !b.note) throw bad('This contact is blocked.')
+    let m
+    if (str(b.note)) m = inbox.addNote(conv, req.user.id, str(b.note))
+    else if (req.file) m = await inbox.sendFile(conv, req.user.id, req.file, str(b.caption, 1024) || null)
+    else if (b.template_id) {
+      const t = one('SELECT * FROM templates WHERE id = ?', Number(b.template_id))
+      if (!t) throw bad('Template not found.')
+      const params = Array.isArray(b.params) ? b.params.map((p) => str(String(p), 1024)) : []
+      if (params.length < inbox.templateParamCount(t)) throw bad('Fill all template values.')
+      m = await inbox.sendTemplate(conv, req.user.id, t, params)
+    } else if (str(b.text)) m = await inbox.sendText(conv, req.user.id, str(b.text), str(b.reply_to, 200) || null)
+    else throw bad('Nothing to send.')
+    res.status(201).json({ data: messageResource(m) })
+  } finally {
+    if (req.file && fs.existsSync(req.file.path)) fs.unlink(req.file.path, () => {})
+  }
+}))
+
+// ---- contacts
+const findContact = (id) => {
+  const c = one('SELECT * FROM contacts WHERE id = ?', Number(id))
+  if (!c) throw bad('Contact not found.', 404)
+  return c
+}
+
+api.get('/contacts', (req, res) => {
+  const s = str(req.query.search, 100)
+  const rows = s
+    ? all(`SELECT * FROM contacts WHERE name LIKE ? OR profile_name LIKE ? OR wa_id LIKE ? ORDER BY name LIMIT 200`, `%${s}%`, `%${s}%`, `%${s}%`)
+    : all('SELECT * FROM contacts ORDER BY name LIMIT 200')
+  res.json({ data: rows.map((c) => contactResource(c)) })
+})
+
+api.patch('/contacts/:id', json, (req, res) => {
+  const c = findContact(req.params.id)
+  const b = req.body || {}
+  if ('name' in b) run('UPDATE contacts SET name = ? WHERE id = ?', str(b.name ?? '', 120) || null, c.id)
+  if ('labels' in b) {
+    if (!Array.isArray(b.labels)) throw bad('labels must be a list')
+    run('UPDATE contacts SET labels = ? WHERE id = ?', JSON.stringify([...new Set(b.labels.map((l) => str(String(l), 40)).filter(Boolean))].slice(0, 20)), c.id)
+  }
+  if ('blocked' in b) run('UPDATE contacts SET blocked = ? WHERE id = ?', b.blocked ? 1 : 0, c.id)
+  const conv = one('SELECT id FROM conversations WHERE contact_id = ?', c.id)
+  if (conv) inbox.emitConversation(conv.id)
+  res.json({ data: contactResource(findContact(c.id), true) })
+})
+
+api.post('/contacts/:id/notes', json, (req, res) => {
+  const c = findContact(req.params.id)
+  const body = str(req.body?.body, 2000)
+  if (!body) throw bad('Note is empty.')
+  run('INSERT INTO contact_notes (contact_id, user_id, body) VALUES (?, ?, ?)', c.id, req.user.id, body)
+  res.json({ data: contactResource(c, true) })
+})
+
+// ---- templates
+const templateList = () => all('SELECT * FROM templates ORDER BY name').map((t) => ({
+  id: t.id, name: t.name, language: t.language, category: t.category, status: t.status,
+  body: inbox.templateBody(t), param_count: inbox.templateParamCount(t),
+}))
+
+api.get('/templates', (req, res) => res.json({ data: templateList() }))
+
+api.post('/templates/sync', h(async (req, res) => {
+  const remote = await wa.fetchTemplates().catch((e) => { throw bad(e.message, 502) })
+  for (const t of remote) {
+    run(`INSERT INTO templates (wa_template_id, name, language, category, status, components) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(name, language) DO UPDATE SET wa_template_id = excluded.wa_template_id, category = excluded.category,
+         status = excluded.status, components = excluded.components`,
+    t.id || null, t.name, t.language, t.category || null, t.status || null, JSON.stringify(t.components || []))
+  }
+  res.json({ data: templateList(), synced: remote.length })
+}))
+
+// ---- quick replies
+api.get('/quick-replies', (req, res) => res.json({ data: all('SELECT id, title, body FROM quick_replies ORDER BY title') }))
+api.post('/quick-replies', json, (req, res) => {
+  const title = str(req.body?.title, 60), body = str(req.body?.body)
+  if (!title || !body) throw bad('Title and text are required.')
+  const r = run('INSERT INTO quick_replies (title, body) VALUES (?, ?)', title, body)
+  res.json({ data: { id: Number(r.lastInsertRowid), title, body } })
+})
+api.delete('/quick-replies/:id', (req, res) => {
+  run('DELETE FROM quick_replies WHERE id = ?', Number(req.params.id))
+  res.json({ ok: true })
+})
+
+// ---- team (staff logins)
+const adminOnly = (req) => { if (req.user.role !== 'admin') throw bad('Only admins can do this.', 403) }
+
+api.get('/team', (req, res) => res.json({ data: all('SELECT * FROM users ORDER BY name').map(publicUser) }))
+
+api.post('/team', json, h(async (req, res) => {
+  adminOnly(req)
+  const name = str(req.body?.name, 120), email = str(req.body?.email, 200).toLowerCase()
+  const password = typeof req.body?.password === 'string' ? req.body.password : ''
+  const role = req.body?.role === 'admin' ? 'admin' : 'agent'
+  if (!name || !/^\S+@\S+\.\S+$/.test(email)) throw bad('Name and a valid email are required.')
+  if (password.length < 8) throw bad('Password must be at least 8 characters.')
+  if (one('SELECT id FROM users WHERE email = ?', email)) throw bad('This email already has a login.')
+  const r = run('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)', name, email, await bcrypt.hash(password, 12), role)
+  res.json({ data: publicUser(one('SELECT * FROM users WHERE id = ?', Number(r.lastInsertRowid))) })
+}))
+
+api.patch('/team/:id', json, h(async (req, res) => {
+  adminOnly(req)
+  const u = one('SELECT * FROM users WHERE id = ?', Number(req.params.id))
+  if (!u) throw bad('Staff member not found.', 404)
+  const b = req.body || {}
+  if (b.name) run('UPDATE users SET name = ? WHERE id = ?', str(b.name, 120), u.id)
+  if (b.role) run('UPDATE users SET role = ? WHERE id = ?', b.role === 'admin' ? 'admin' : 'agent', u.id)
+  if (typeof b.password === 'string') {
+    if (b.password.length < 8) throw bad('Password must be at least 8 characters.')
+    run('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?', await bcrypt.hash(b.password, 12), u.id)
+  }
+  if ('is_active' in b) run('UPDATE users SET is_active = ?, token_version = token_version + 1 WHERE id = ?', b.is_active ? 1 : 0, u.id)
+  res.json({ data: publicUser(one('SELECT * FROM users WHERE id = ?', u.id)) })
+}))
