@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 import com.google.gson.Gson
 
 object Prefs {
-  const val DEFAULT_SERVER_URL = "https://wa.luxuryescortcallgirl.com"
+  const val DEFAULT_SERVER_URL = "https://inbox.rpatellogistics.com"
 
   private const val PREF_NAME = "wa_inbox_prefs"
   private const val KEY_SERVER_URL = "server_url"

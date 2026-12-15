@@ -6,7 +6,7 @@ export default function ChatView({ conversation, messages, team, quickReplies, o
   const c = conversation
   const [text, setText] = useState('')
   const [noteMode, setNoteMode] = useState(false)
-  const [file, setFile] = useState(null)
+  const [files, setFiles] = useState([])
   const [sending, setSending] = useState(false)
   const [, tick] = useState(0)
   const scrollRef = useRef(null)
@@ -43,23 +43,39 @@ export default function ChatView({ conversation, messages, team, quickReplies, o
   const submit = async (e) => {
     e?.preventDefault()
     if (sending) return
-    let payload
     if (noteMode) {
       if (!text.trim()) return
-      payload = { note: text.trim() }
-    } else if (file) {
-      payload = new FormData()
-      payload.append('file', file)
-      if (text.trim()) payload.append('caption', text.trim())
-    } else {
-      if (!text.trim()) return
-      payload = { text: text.trim() }
+      setSending(true)
+      stickToBottom.current = true
+      const ok = await onSend({ note: text.trim() })
+      setSending(false)
+      if (ok) setText('')
+      return
     }
+    if (files.length > 0) {
+      setSending(true)
+      stickToBottom.current = true
+      const caption = text.trim()
+      const remaining = [...files]
+      for (let i = 0; i < files.length; i++) {
+        const fd = new FormData()
+        fd.append('file', files[i])
+        if (i === 0 && caption) fd.append('caption', caption)
+        const ok = await onSend(fd)
+        if (ok) remaining.shift()
+        else break
+      }
+      setFiles(remaining)
+      if (remaining.length === 0) setText('')
+      setSending(false)
+      return
+    }
+    if (!text.trim()) return
     setSending(true)
     stickToBottom.current = true
-    const ok = await onSend(payload)
+    const ok = await onSend({ text: text.trim() })
     setSending(false)
-    if (ok) { setText(''); setFile(null) }
+    if (ok) setText('')
   }
 
   const [avBg, avFg] = avatarColors(c.contact.id)
@@ -131,10 +147,19 @@ export default function ChatView({ conversation, messages, team, quickReplies, o
             ))}
           </div>
         )}
-        {file && (
-          <div className="file-chip">
-            <IconAttach size={16} /> {file.name} · {fileSize(file.size)}
-            <button className="icon-btn" aria-label="Remove file" onClick={() => setFile(null)}><IconX size={16} /></button>
+        {files.length > 0 && (
+          <div className="file-chips">
+            {files.map((f, idx) => (
+              <div key={`${f.name}-${f.size}-${idx}`} className="file-chip">
+                <IconAttach size={15} />
+                <span className="file-chip-name">{f.name}</span>
+                <span className="muted small">· {fileSize(f.size)}</span>
+                <button type="button" className="icon-btn" aria-label="Remove file" disabled={sending} onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}><IconX size={15} /></button>
+              </div>
+            ))}
+            {files.length > 1 && (
+              <button type="button" className="btn-soft small-btn" disabled={sending} onClick={() => setFiles([])}>Clear ({files.length})</button>
+            )}
           </div>
         )}
         {!canFreeForm && !noteMode ? (
@@ -145,15 +170,15 @@ export default function ChatView({ conversation, messages, team, quickReplies, o
           </div>
         ) : (
           <form className="composer-row" onSubmit={submit}>
-            <input ref={fileRef} type="file" hidden onChange={(e) => { setFile(e.target.files[0] || null); e.target.value = '' }} />
-            <button type="button" className="icon-btn round" aria-label="Attach file" disabled={noteMode} onClick={() => fileRef.current.click()}><IconAttach size={22} /></button>
+            <input ref={fileRef} type="file" multiple hidden onChange={(e) => { const picked = Array.from(e.target.files || []); if (picked.length) setFiles((prev) => [...prev, ...picked]); e.target.value = '' }} />
+            <button type="button" className="icon-btn round" aria-label="Attach files" title="Attach photos or files (multiple allowed)" disabled={noteMode || sending} onClick={() => fileRef.current.click()}><IconAttach size={22} /></button>
             <button type="button" className="btn-white" onClick={onOpenTemplates}><IconTemplate size={18} />Template</button>
             <button type="button" className={`btn-white ${noteMode ? 'note-on' : ''}`} onClick={() => setNoteMode((v) => !v)} title="Internal note (not sent to customer)"><IconNote size={18} />Note</button>
             <label className={`composer-input ${noteMode ? 'note' : ''}`}>
               <textarea
                 aria-label="Type a message"
                 rows={1}
-                placeholder={noteMode ? 'Internal note — only your team sees this' : file ? 'Add a caption (optional)' : 'Type a message'}
+                placeholder={noteMode ? 'Internal note — only your team sees this' : files.length ? `Add a caption for ${files.length} file${files.length > 1 ? 's' : ''} (optional)` : 'Type a message'}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) submit(e) }}

@@ -178,7 +178,7 @@ class MainActivity : ComponentActivity() {
                   onLoadOlder = { vm.loadOlderMessages(activeConv.id) },
                   onSendText = { vm.sendText(activeConv.id, it) },
                   onSendNote = { vm.sendNote(activeConv.id, it) },
-                  onSendFile = { uri, cap -> vm.sendFile(activeConv.id, this@MainActivity, uri, cap) },
+                  onSendFiles = { uris, cap -> vm.sendFiles(activeConv.id, this@MainActivity, uris, cap) },
                   onSendTemplate = { tplId, params, done -> vm.sendTemplate(activeConv.id, tplId, params, done) },
                   onSyncTemplates = { vm.syncTemplates() },
                   onAssign = { assigneeId -> vm.updateConversation(activeConv.id, assignedUserId = assigneeId, updateAssignee = true) },

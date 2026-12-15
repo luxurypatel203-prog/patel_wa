@@ -3,6 +3,7 @@ package com.wapatel.inbox.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PermPhoneMsg
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Topic
 import androidx.compose.material3.AlertDialog
@@ -128,7 +130,7 @@ fun ChatDetailScreen(
   onLoadOlder: () -> Unit,
   onSendText: (String) -> Unit,
   onSendNote: (String) -> Unit,
-  onSendFile: (Uri, String?) -> Unit,
+  onSendFiles: (List<Uri>, String?) -> Unit,
   onSendTemplate: (Long, List<String>, () -> Unit) -> Unit,
   onSyncTemplates: () -> Unit,
   onAssign: (Long?) -> Unit,
@@ -160,9 +162,16 @@ fun ChatDetailScreen(
     }
   }
 
-  val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-    if (uri != null) {
-      onSendFile(uri, text.takeIf { it.isNotBlank() })
+  val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+    if (uris.isNotEmpty()) {
+      onSendFiles(uris, text.takeIf { it.isNotBlank() })
+      text = ""
+    }
+  }
+
+  val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+    if (uris.isNotEmpty()) {
+      onSendFiles(uris, text.takeIf { it.isNotBlank() })
       text = ""
     }
   }
@@ -451,11 +460,17 @@ fun ChatDetailScreen(
               }
 
               if (!noteMode) {
-                IconButton(onClick = { showTemplateDialog = true }, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = { showTemplateDialog = true }, modifier = Modifier.size(36.dp)) {
                   Icon(Icons.Default.Topic, contentDescription = "Templates", tint = WaMuted, modifier = Modifier.size(20.dp))
                 }
-                IconButton(onClick = { filePicker.launch("*/*") }, modifier = Modifier.size(38.dp)) {
-                  Icon(Icons.Default.AttachFile, contentDescription = "Attach file", tint = WaMuted, modifier = Modifier.size(21.dp))
+                IconButton(
+                  onClick = { mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                  modifier = Modifier.size(36.dp),
+                ) {
+                  Icon(Icons.Default.PhotoLibrary, contentDescription = "Select multiple photos", tint = WaMuted, modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = { filePicker.launch("*/*") }, modifier = Modifier.size(36.dp)) {
+                  Icon(Icons.Default.AttachFile, contentDescription = "Attach files", tint = WaMuted, modifier = Modifier.size(20.dp))
                 }
               }
             }

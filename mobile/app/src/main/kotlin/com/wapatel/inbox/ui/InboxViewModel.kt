@@ -278,26 +278,31 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  fun sendFile(convId: Long, context: Context, uri: Uri, caption: String?) {
+  fun sendFiles(convId: Long, context: Context, uris: List<Uri>, caption: String?) {
+    if (uris.isEmpty()) return
     viewModelScope.launch {
-      try {
-        val (bytes, name, mime) = withContext(Dispatchers.IO) {
-          val cr = context.contentResolver
-          val mimeType = cr.getType(uri) ?: "application/octet-stream"
-          var fileName = "attachment"
-          cr.query(uri, null, null, null, null)?.use { c ->
-            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && c.moveToFirst()) fileName = c.getString(idx) ?: fileName
+      if (uris.size > 1) showToast("Sending ${uris.size} files...")
+      for ((index, uri) in uris.withIndex()) {
+        try {
+          val (bytes, name, mime) = withContext(Dispatchers.IO) {
+            val cr = context.contentResolver
+            val mimeType = cr.getType(uri) ?: "application/octet-stream"
+            var fileName = "attachment"
+            cr.query(uri, null, null, null, null)?.use { c ->
+              val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+              if (idx >= 0 && c.moveToFirst()) fileName = c.getString(idx) ?: fileName
+            }
+            val data = cr.openInputStream(uri)?.use { it.readBytes() }
+              ?: throw IllegalStateException("Cannot read selected file")
+            Triple(data, fileName, mimeType)
           }
-          val data = cr.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("Cannot read selected file")
-          Triple(data, fileName, mimeType)
+          val cap = if (index == 0) caption else null
+          val msg = ApiClient.sendFile(convId, bytes, name, mime, cap)
+          upsertMessage(msg)
+          if (msg.status == "failed") showToast(msg.error ?: "File upload failed")
+        } catch (e: Exception) {
+          showToast(e.message)
         }
-        val msg = ApiClient.sendFile(convId, bytes, name, mime, caption)
-        upsertMessage(msg)
-        if (msg.status == "failed") showToast(msg.error ?: "File upload failed")
-      } catch (e: Exception) {
-        showToast(e.message)
       }
     }
   }
