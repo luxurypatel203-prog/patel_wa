@@ -27,6 +27,33 @@ export const IconPhone = (p) => <S {...p}><path d="M22 16.92v3a2 2 0 0 1-2.18 2 
 export const IconPhoneOff = (p) => <S {...p}><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91" /><path d="M23 1L1 23" /></S>
 export const IconMicOff = (p) => <S {...p}><path d="M1 1l22 22M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" /><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23M12 19v4M8 23h8" /></S>
 
+export function LogoPL({ size = 40 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 108 108" role="img" aria-label="PL Inbox" style={{ display: 'block', borderRadius: Math.round(size * 0.22) }}>
+      <defs>
+        <linearGradient id="plWaGreen" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#25D366" />
+          <stop offset="100%" stopColor="#128C7E" />
+        </linearGradient>
+      </defs>
+      <rect width="108" height="108" rx="24" fill="url(#plWaGreen)" />
+      <path
+        d="M54 18C73.88 18 90 34.12 90 54C90 73.88 73.88 90 54 90C47.55 90 41.5 88.3 36.25 85.35L18 90.5L23.4 72.7C19.95 67.3 18 60.88 18 54C18 34.12 34.12 18 54 18Z"
+        fill="none"
+        stroke="#FFFFFF"
+        strokeWidth="6.2"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+      <path
+        d="M32.5 38H45.2C50.6 38 54.4 41.6 54.4 47C54.4 52.4 50.6 56 45.2 56H38.5V70H32.5V38ZM38.5 43.2V50.8H44.8C47.2 50.8 48.6 49.3 48.6 47C48.6 44.7 47.2 43.2 44.8 43.2H38.5Z"
+        fill="#FFFFFF"
+      />
+      <path d="M59 38H65V64.5H77.5V70H59V38Z" fill="#FFFFFF" />
+    </svg>
+  )
+}
+
 export function Ticks({ status }) {
   if (status === 'pending') return <S size={14} style={{ color: '#8696A0' }}><circle cx="12" cy="12" r="8" /><path d="M12 8v4l2 2" /></S>
   if (status === 'failed') return <span className="tick-failed" title="Failed">!</span>

@@ -1,5 +1,6 @@
 package com.wapatel.inbox.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,8 +39,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import com.wapatel.inbox.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -94,14 +98,19 @@ fun LoginScreen(
       ) {
         Box(
           modifier = Modifier
-            .size(52.dp)
-            .background(WaAccent, RoundedCornerShape(14.dp)),
+            .size(56.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF25D366), Color(0xFF128C7E)))),
           contentAlignment = Alignment.Center,
         ) {
-          Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+          Image(
+            painter = painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = "PL Inbox",
+            modifier = Modifier.size(64.dp),
+          )
         }
 
-        Text("WA Office Inbox", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text("PL Inbox", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Text("Sign in to answer WhatsApp chats and voice calls.", fontSize = 14.sp, color = WaMuted)
 
         OutlinedTextField(

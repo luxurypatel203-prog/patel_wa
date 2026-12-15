@@ -6,7 +6,7 @@ import ChatView from './ChatView.jsx'
 import ContactPanel from './ContactPanel.jsx'
 import { TemplateModal, NewChatModal } from './Modals.jsx'
 import { CallOverlay, useWhatsAppCall } from './CallOverlay.jsx'
-import { IconChat, IconLogout, IconTemplate, IconContacts, IconTeam } from './icons.jsx'
+import { IconChat, IconLogout, IconTemplate, IconContacts, IconTeam, LogoPL } from './icons.jsx'
 import { initials } from './utils.js'
 
 export default function Inbox({ user, onLogout }) {
@@ -115,7 +115,7 @@ export default function Inbox({ user, onLogout }) {
   }, [])
 
   useEffect(() => {
-    document.title = unreadTotal ? `(${unreadTotal}) Chat Inbox` : 'Chat Inbox'
+    document.title = unreadTotal ? `(${unreadTotal}) PL Inbox` : 'PL Inbox'
   }, [unreadTotal])
 
   // ---- actions
@@ -172,7 +172,7 @@ export default function Inbox({ user, onLogout }) {
   return (
     <div className="app">
       <nav className="rail" aria-label="Main">
-        <div className="rail-logo">CI</div>
+        <div className="rail-logo" style={{ background: 'transparent', padding: 0 }}><LogoPL size={38} /></div>
         <button className="rail-btn active" aria-label="Chats" title="Chats"><IconChat size={22} /></button>
         <button className="rail-btn" aria-label="Templates" title="Templates" onClick={() => active ? setModal('template') : showError('Open a chat to send a template')}><IconTemplate size={22} /></button>
         <button className="rail-btn" aria-label="New chat" title="New chat" onClick={() => setModal('new')}><IconContacts size={22} /></button>

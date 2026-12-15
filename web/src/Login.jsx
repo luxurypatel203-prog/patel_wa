@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api } from './api.js'
-import { IconChat } from './icons.jsx'
+import { LogoPL } from './icons.jsx'
 
 export default function Login({ onLogin }) {
   const [email, setEmail] = useState('')
@@ -25,8 +25,8 @@ export default function Login({ onLogin }) {
   return (
     <div className="login-page">
       <form className="login-card" onSubmit={submit}>
-        <div className="login-logo"><IconChat size={28} /></div>
-        <h1>Chat Inbox</h1>
+        <div style={{ marginBottom: 4 }}><LogoPL size={54} /></div>
+        <h1>PL Inbox</h1>
         <p className="muted">Sign in to reply to your WhatsApp customers.</p>
         <label className="field">
           <span>Email</span>
