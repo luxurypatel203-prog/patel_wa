@@ -198,7 +198,14 @@ export async function sendFile(conv, userId, file, caption) {
     : mime.startsWith('audio/') ? 'audio' : 'document'
 
   const rel = newStoragePath(file.originalname, mime)
-  fs.renameSync(file.path, path.join(config.storageDir, rel))
+  const dest = path.join(config.storageDir, rel)
+  try {
+    fs.renameSync(file.path, dest)
+  } catch (e) {
+    if (e.code !== 'EXDEV') throw e
+    fs.copyFileSync(file.path, dest)
+    fs.unlinkSync(file.path)
+  }
 
   const id = await createOutgoing(conv, userId, {
     type, body: caption || null, media_path: rel, media_mime: mime, file_name: file.originalname, file_size: file.size,
