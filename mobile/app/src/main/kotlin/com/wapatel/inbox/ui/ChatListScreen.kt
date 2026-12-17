@@ -82,6 +82,9 @@ private val FILTERS = listOf(
 fun ChatListScreen(
   user: UserDto,
   conversations: List<ConversationDto>,
+  totalConversations: Int,
+  hasMoreConversations: Boolean,
+  loadingMoreConversations: Boolean,
   unreadTotal: Int,
   filter: String,
   search: String,
@@ -89,6 +92,7 @@ fun ChatListScreen(
   onFilterChange: (String) -> Unit,
   onSearchChange: (String) -> Unit,
   onRefresh: () -> Unit,
+  onLoadMore: () -> Unit,
   onOpenChat: (Long) -> Unit,
   onNewChat: (phone: String, name: String, onDone: () -> Unit) -> Unit,
   onLogout: () -> Unit,
@@ -138,7 +142,12 @@ fun ChatListScreen(
               )
             }
             Text(
-              text = "${user.name} · ${if (socketConnected) "Live connected" else "Connecting..."}",
+              text = buildString {
+                append(user.name)
+                if (totalConversations > 0) append(" · $totalConversations chats")
+                append(" · ")
+                append(if (socketConnected) "Live connected" else "Connecting...")
+              },
               fontSize = 12.sp,
               color = Color(0xFFB7D4CE),
             )
@@ -208,6 +217,23 @@ fun ChatListScreen(
           items(conversations, key = { it.id }) { conv ->
             ConversationRow(conv = conv, onClick = { onOpenChat(conv.id) })
             HorizontalDivider(color = Color(0xFFF2F4F5))
+          }
+          if (hasMoreConversations) {
+            item(key = "load_more_convs") {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                TextButton(
+                  onClick = onLoadMore,
+                  enabled = !loadingMoreConversations,
+                ) {
+                  Text(if (loadingMoreConversations) "Loading more chats..." else "Load more chats")
+                }
+              }
+            }
           }
         }
       }

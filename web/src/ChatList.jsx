@@ -5,13 +5,21 @@ const FILTERS = [
   ['all', 'All'], ['unread', 'Unread'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['expired', 'Expired'],
 ]
 
-export default function ChatList({ conversations, activeId, onOpen, filter, setFilter, search, setSearch, unreadTotal, onNewChat }) {
+export default function ChatList({ conversations, activeId, onOpen, filter, setFilter, search, setSearch, unreadTotal, totalConvs, hasMore, loadingMore, onLoadMore, onNewChat }) {
+  const onScroll = (e) => {
+    if (!hasMore || loadingMore) return
+    const el = e.currentTarget
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
+      onLoadMore?.()
+    }
+  }
+
   return (
     <section className="chatlist" aria-label="Chats">
       <div className="chatlist-head">
         <div>
           <h1>Chats</h1>
-          <div className="muted small">WhatsApp Business · Connected</div>
+          <div className="muted small">WhatsApp Business · {totalConvs > 0 ? `${totalConvs} chats` : 'Connected'}</div>
         </div>
         <button className="icon-btn bordered" aria-label="New chat" onClick={onNewChat}><IconPlus /></button>
       </div>
@@ -28,7 +36,7 @@ export default function ChatList({ conversations, activeId, onOpen, filter, setF
           </button>
         ))}
       </div>
-      <div className="chatlist-items">
+      <div className="chatlist-items" onScroll={onScroll}>
         {conversations.length === 0 && <div className="muted center pad">No chats here yet.</div>}
         {conversations.map((c) => {
           const [bg, fg] = avatarColors(c.contact?.id)
@@ -56,6 +64,13 @@ export default function ChatList({ conversations, activeId, onOpen, filter, setF
             </button>
           )
         })}
+        {hasMore && (
+          <div className="load-more-wrap">
+            <button className="btn-soft" disabled={loadingMore} onClick={onLoadMore}>
+              {loadingMore ? 'Loading more chats…' : 'Load more chats'}
+            </button>
+          </div>
+        )}
       </div>
     </section>
   )

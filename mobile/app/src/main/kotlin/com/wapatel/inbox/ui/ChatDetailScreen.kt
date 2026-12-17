@@ -120,6 +120,8 @@ private val URL_REGEX = Regex("(https?://\\S+)")
 fun ChatDetailScreen(
   conversation: ConversationDto,
   messages: List<MessageDto>,
+  hasMoreMessages: Boolean,
+  loadingOlderMessages: Boolean,
   team: List<UserDto>,
   templates: List<TemplateDto>,
   quickReplies: List<QuickReplyDto>,
@@ -156,10 +158,34 @@ fun ChatDetailScreen(
     }
   }
 
-  LaunchedEffect(messages.size, listState.layoutInfo.viewportSize.height) {
-    if (messages.isNotEmpty()) {
-      listState.scrollToItem(messages.size - 1)
+  var prevFirstId by remember(conversation.id) { mutableStateOf<Long?>(null) }
+  var prevLastId by remember(conversation.id) { mutableStateOf<Long?>(null) }
+  var prevSize by remember(conversation.id) { mutableStateOf(0) }
+  var prevHasMore by remember(conversation.id) { mutableStateOf(false) }
+
+  LaunchedEffect(messages, hasMoreMessages) {
+    val firstId = messages.firstOrNull()?.id
+    val lastId = messages.lastOrNull()?.id
+    val headerCount = if (hasMoreMessages) 1 else 0
+    when {
+      messages.isEmpty() -> Unit
+      prevSize == 0 -> {
+        listState.scrollToItem(messages.size - 1 + headerCount)
+      }
+      firstId != null && prevFirstId != null && firstId != prevFirstId && lastId == prevLastId && messages.size > prevSize -> {
+        val added = messages.size - prevSize
+        val headerDelta = headerCount - (if (prevHasMore) 1 else 0)
+        val targetIdx = (listState.firstVisibleItemIndex + added + headerDelta).coerceAtLeast(0)
+        listState.scrollToItem(targetIdx, listState.firstVisibleItemScrollOffset)
+      }
+      lastId != null && lastId != prevLastId -> {
+        listState.scrollToItem(messages.size - 1 + headerCount)
+      }
     }
+    prevFirstId = firstId
+    prevLastId = lastId
+    prevSize = messages.size
+    prevHasMore = hasMoreMessages
   }
 
   val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
@@ -307,10 +333,12 @@ fun ChatDetailScreen(
       contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      if (messages.size >= 50) {
-        item {
+      if (hasMoreMessages) {
+        item(key = "load_older_messages") {
           Box(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
-            TextButton(onClick = onLoadOlder) { Text("Load older messages") }
+            TextButton(onClick = onLoadOlder, enabled = !loadingOlderMessages) {
+              Text(if (loadingOlderMessages) "Loading older messages..." else "Load older messages")
+            }
           }
         }
       }

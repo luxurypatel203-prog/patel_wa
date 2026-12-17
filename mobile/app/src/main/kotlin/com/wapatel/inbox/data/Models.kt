@@ -59,11 +59,20 @@ data class ConversationDto(
 
 data class CountsDto(
   val unread: Int = 0,
+  val total: Int = 0,
+)
+
+data class PaginationMeta(
+  val page: Int = 1,
+  val limit: Int = 500,
+  val total: Int = 0,
+  @SerializedName("has_more") val hasMore: Boolean = false,
 )
 
 data class ConversationsResponse(
   val data: List<ConversationDto> = emptyList(),
   val counts: CountsDto? = null,
+  val meta: PaginationMeta? = null,
 )
 
 data class SingleConversationResponse(
@@ -102,6 +111,7 @@ data class MessageDto(
 
 data class MessagesResponse(
   val data: List<MessageDto> = emptyList(),
+  val meta: PaginationMeta? = null,
 )
 
 data class SingleMessageResponse(

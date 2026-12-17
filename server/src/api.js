@@ -49,23 +49,39 @@ api.get('/media/:id', h(async (req, res) => {
   const { expires, signature } = req.query
   if (!verifyMediaSignature(req.params.id, expires, signature)) return res.sendStatus(403)
   const m = await one('SELECT * FROM messages WHERE id = ?', Number(req.params.id))
-  if (!m?.media_path) return res.sendStatus(404)
-  const file = path.resolve(config.storageDir, m.media_path)
-  if (!file.startsWith(config.storageDir + path.sep)) return res.sendStatus(404)
-  if (!fs.existsSync(file)) {
+  if (!m || (!m.media_path && !m.media_id)) return res.sendStatus(404)
+
+  let rel = m.media_path ? m.media_path.replace(/\\/g, '/') : null
+  let file = rel ? path.resolve(config.storageDir, rel) : null
+  let mediaMime = m.media_mime
+  if (file && !file.startsWith(config.storageDir + path.sep)) return res.sendStatus(404)
+
+  if (!file || !fs.existsSync(file)) {
     if (!m.media_id) return res.sendStatus(404)
     try {
-      const { buffer } = await wa.downloadMedia(m.media_id)
-      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const { buffer, mime } = await wa.downloadMedia(m.media_id)
+      if (mime && !mediaMime) mediaMime = mime
+      if (!rel) {
+        rel = inbox.newStoragePath(m.file_name, mediaMime)
+        file = path.resolve(config.storageDir, rel)
+      } else {
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+      }
       fs.writeFileSync(file, buffer)
+      if (!m.media_path || m.media_path.includes('\\')) {
+        await run(
+          'UPDATE messages SET media_path = ?, media_mime = COALESCE(?, media_mime), file_size = COALESCE(file_size, ?) WHERE id = ?',
+          rel, mime || null, buffer.length, m.id,
+        )
+      }
     } catch {
       return res.sendStatus(404)
     }
   }
-  res.setHeader('Content-Type', m.media_mime || 'application/octet-stream')
+  res.setHeader('Content-Type', mediaMime || 'application/octet-stream')
   res.setHeader('Cache-Control', 'private, max-age=86400')
   res.setHeader('X-Content-Type-Options', 'nosniff')
-  if (m.type === 'document' || !/^(image|video|audio)\//.test(m.media_mime || '')) {
+  if (m.type === 'document' || !/^(image|video|audio)\//.test(mediaMime || '')) {
     res.attachment(m.file_name || path.basename(file))
   }
   res.sendFile(file)
@@ -124,13 +140,50 @@ api.get('/conversations', h(async (req, res) => {
     if (digits) params.push(`%${digits}%`)
   }
   const page = Math.max(1, Number(req.query.page) || 1)
-  const rows = await all(
-    `SELECT c.* FROM conversations c JOIN contacts ct ON ct.id = c.contact_id
-     WHERE ${where.join(' AND ')} ORDER BY c.last_message_at DESC LIMIT 30 OFFSET ?`, ...params, (page - 1) * 30)
-  const unreadRow = await one('SELECT COUNT(*) AS n FROM conversations WHERE unread_count > 0')
+  const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 500))
+  const offset = (page - 1) * limit
+  const whereSql = where.join(' AND ')
+
+  const [rows, totalRow, unreadRow] = await Promise.all([
+    all(
+      `SELECT c.*,
+         ct.id AS _ct_id, ct.wa_id AS _ct_wa_id, ct.name AS _ct_name, ct.profile_name AS _ct_profile_name,
+         ct.labels AS _ct_labels, ct.source AS _ct_source, ct.blocked AS _ct_blocked, ct.created_at AS _ct_created_at,
+         u.id AS _u_id, u.name AS _u_name
+       FROM conversations c
+       JOIN contacts ct ON ct.id = c.contact_id
+       LEFT JOIN users u ON u.id = c.assigned_user_id
+       WHERE ${whereSql}
+       ORDER BY c.last_message_at DESC
+       LIMIT ? OFFSET ?`,
+      ...params, limit, offset,
+    ),
+    one(
+      `SELECT COUNT(*) AS n FROM conversations c JOIN contacts ct ON ct.id = c.contact_id WHERE ${whereSql}`,
+      ...params,
+    ),
+    one('SELECT COUNT(*) AS n FROM conversations WHERE unread_count > 0'),
+  ])
+
+  const total = Number(totalRow?.n || 0)
+  const data = await Promise.all(rows.map((r) => conversationResource(r, false, {
+    contact: {
+      id: r._ct_id,
+      wa_id: r._ct_wa_id,
+      name: r._ct_name,
+      profile_name: r._ct_profile_name,
+      labels: r._ct_labels,
+      source: r._ct_source,
+      blocked: r._ct_blocked,
+      created_at: r._ct_created_at,
+    },
+    assignee: r._u_id ? { id: r._u_id, name: r._u_name } : null,
+  })))
+
   res.json({
-    data: await Promise.all(rows.map((c) => conversationResource(c))),
-    counts: { unread: Number(unreadRow?.n || 0) },
+    data,
+    counts: { unread: Number(unreadRow?.n || 0), total },
+    meta: { page, limit, total, has_more: offset + rows.length < total },
   })
 }))
 
@@ -174,10 +227,22 @@ api.post('/conversations/:id/read', h(async (req, res) => {
 api.get('/conversations/:id/messages', h(async (req, res) => {
   const conv = await findConv(req.params.id)
   const before = Number(req.query.before) || null
+  const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200))
   const rows = await all(
-    `SELECT * FROM messages WHERE conversation_id = ? ${before ? 'AND id < ?' : ''} ORDER BY id DESC LIMIT 50`,
-    ...(before ? [conv.id, before] : [conv.id]))
-  res.json({ data: await Promise.all(rows.reverse().map(messageResource)) })
+    `SELECT m.*, u.id AS _u_id, u.name AS _u_name
+     FROM messages m
+     LEFT JOIN users u ON u.id = m.user_id
+     WHERE m.conversation_id = ? ${before ? 'AND m.id < ?' : ''}
+     ORDER BY m.id DESC
+     LIMIT ?`,
+    ...(before ? [conv.id, before, limit + 1] : [conv.id, limit + 1]),
+  )
+  const hasMore = rows.length > limit
+  const pageRows = hasMore ? rows.slice(0, limit) : rows
+  const data = await Promise.all(
+    pageRows.reverse().map((r) => messageResource(r, r._u_id ? { id: r._u_id, name: r._u_name } : null)),
+  )
+  res.json({ data, meta: { has_more: hasMore, limit } })
 }))
 
 /**

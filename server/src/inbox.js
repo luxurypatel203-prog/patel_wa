@@ -126,10 +126,10 @@ const EXT = {
   'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/amr': 'amr', 'application/pdf': 'pdf',
 }
 
-function newStoragePath(fileName, mime) {
+export function newStoragePath(fileName, mime) {
   const ext = fileName && fileName.includes('.') ? fileName.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') : EXT[(mime || '').split(';')[0]]
   const d = new Date()
-  const rel = path.join('whatsapp', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), crypto.randomUUID() + (ext ? '.' + ext : ''))
+  const rel = ['whatsapp', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), crypto.randomUUID() + (ext ? '.' + ext : '')].join('/')
   fs.mkdirSync(path.join(config.storageDir, path.dirname(rel)), { recursive: true })
   return rel
 }

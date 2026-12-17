@@ -13,15 +13,21 @@ export default function Inbox({ user, onLogout }) {
   const [filter, setFilter] = useState('all')
   const [search, setSearch] = useState('')
   const [conversations, setConversations] = useState([])
+  const [totalConvs, setTotalConvs] = useState(0)
+  const [hasMoreConvs, setHasMoreConvs] = useState(false)
+  const [loadingMoreConvs, setLoadingMoreConvs] = useState(false)
   const [unreadTotal, setUnreadTotal] = useState(0)
   const [activeId, setActiveId] = useState(null)
   const [messages, setMessages] = useState({}) // conversationId -> [messages]
+  const [hasMoreMessages, setHasMoreMessages] = useState({}) // conversationId -> boolean
   const [team, setTeam] = useState([])
   const [templates, setTemplates] = useState([])
   const [quickReplies, setQuickReplies] = useState([])
   const [modal, setModal] = useState(null) // 'template' | 'new'
   const [toast, setToast] = useState('')
   const activeRef = useRef(null)
+  const convPageRef = useRef(1)
+  const loadingMoreRef = useRef(false)
   activeRef.current = activeId
 
   const active = conversations.find((c) => c.id === activeId) || null
@@ -32,12 +38,39 @@ export default function Inbox({ user, onLogout }) {
   // ---- load conversation list (re-run on filter/search)
   const loadList = useCallback(async () => {
     try {
-      const qs = new URLSearchParams({ filter, search })
+      const qs = new URLSearchParams({ filter, search, page: '1' })
       const r = await api.get(`/conversations?${qs}`)
       setConversations(r.data)
       setUnreadTotal(r.counts?.unread ?? 0)
+      setTotalConvs(r.meta?.total ?? r.counts?.total ?? r.data.length)
+      setHasMoreConvs(!!r.meta?.has_more)
+      convPageRef.current = 1
     } catch (e) { showError(e) }
   }, [filter, search])
+
+  const loadMoreConversations = useCallback(async () => {
+    if (!hasMoreConvs || loadingMoreRef.current) return
+    loadingMoreRef.current = true
+    setLoadingMoreConvs(true)
+    try {
+      const nextPage = convPageRef.current + 1
+      const qs = new URLSearchParams({ filter, search, page: String(nextPage) })
+      const r = await api.get(`/conversations?${qs}`)
+      setConversations((prev) => {
+        const seen = new Set(prev.map((c) => c.id))
+        const extra = (r.data || []).filter((c) => !seen.has(c.id))
+        return [...prev, ...extra]
+      })
+      setTotalConvs(r.meta?.total ?? r.counts?.total ?? 0)
+      setHasMoreConvs(!!r.meta?.has_more)
+      convPageRef.current = nextPage
+    } catch (e) {
+      showError(e)
+    } finally {
+      loadingMoreRef.current = false
+      setLoadingMoreConvs(false)
+    }
+  }, [filter, search, hasMoreConvs, showError])
 
   useEffect(() => {
     const t = setTimeout(loadList, search ? 300 : 0)
@@ -56,6 +89,7 @@ export default function Inbox({ user, onLogout }) {
     try {
       const r = await api.get(`/conversations/${id}/messages`)
       setMessages((m) => ({ ...m, [id]: r.data }))
+      setHasMoreMessages((hm) => ({ ...hm, [id]: !!r.meta?.has_more }))
       await api.post(`/conversations/${id}/read`)
       setConversations((list) => list.map((c) => (c.id === id ? { ...c, unread_count: 0 } : c)))
       const full = await api.get(`/conversations/${id}`)
@@ -64,11 +98,25 @@ export default function Inbox({ user, onLogout }) {
   }, [])
 
   const loadOlder = async () => {
-    const list = messages[activeId] || []
-    if (!list.length) return false
-    const r = await api.get(`/conversations/${activeId}/messages?before=${list[0].id}`)
-    if (r.data.length) setMessages((m) => ({ ...m, [activeId]: [...r.data, ...(m[activeId] || [])] }))
-    return r.data.length > 0
+    const convId = activeRef.current
+    const list = messages[convId] || []
+    if (!convId || !list.length) return false
+    try {
+      const r = await api.get(`/conversations/${convId}/messages?before=${list[0].id}`)
+      setHasMoreMessages((hm) => ({ ...hm, [convId]: !!r.meta?.has_more }))
+      if (r.data.length) {
+        setMessages((m) => {
+          const cur = m[convId] || []
+          const seen = new Set(cur.map((x) => x.id))
+          const older = r.data.filter((x) => !seen.has(x.id))
+          return older.length ? { ...m, [convId]: [...older, ...cur] } : m
+        })
+      }
+      return r.data.length > 0
+    } catch (e) {
+      showError(e)
+      return false
+    }
   }
 
   // ---- merging helpers (used by API replies and realtime events)
@@ -191,6 +239,10 @@ export default function Inbox({ user, onLogout }) {
         search={search}
         setSearch={setSearch}
         unreadTotal={unreadTotal}
+        totalConvs={totalConvs}
+        hasMore={hasMoreConvs}
+        loadingMore={loadingMoreConvs}
+        onLoadMore={loadMoreConversations}
         onNewChat={() => setModal('new')}
       />
 
@@ -200,6 +252,7 @@ export default function Inbox({ user, onLogout }) {
             key={active.id}
             conversation={active}
             messages={messages[active.id] || []}
+            hasMoreMessages={!!hasMoreMessages[active.id]}
             team={team}
             quickReplies={quickReplies}
             onSend={send}

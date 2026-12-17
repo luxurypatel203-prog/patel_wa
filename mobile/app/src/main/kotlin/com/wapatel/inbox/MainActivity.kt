@@ -78,11 +78,16 @@ class MainActivity : ComponentActivity() {
         val loginBusy by vm.loginBusy.collectAsState()
         val loginError by vm.loginError.collectAsState()
         val conversations by vm.conversations.collectAsState()
+        val totalConversations by vm.totalConversations.collectAsState()
+        val hasMoreConversations by vm.hasMoreConversations.collectAsState()
+        val loadingMoreConversations by vm.loadingMoreConversations.collectAsState()
         val unreadTotal by vm.unreadTotal.collectAsState()
         val filter by vm.filter.collectAsState()
         val search by vm.search.collectAsState()
         val activeConvId by vm.activeConversationId.collectAsState()
         val messagesByConv by vm.messagesByConv.collectAsState()
+        val hasMoreMessagesByConv by vm.hasMoreMessagesByConv.collectAsState()
+        val loadingOlderMessages by vm.loadingOlderMessages.collectAsState()
         val team by vm.team.collectAsState()
         val templates by vm.templates.collectAsState()
         val quickReplies by vm.quickReplies.collectAsState()
@@ -168,6 +173,8 @@ class MainActivity : ComponentActivity() {
                 ChatDetailScreen(
                   conversation = activeConv,
                   messages = messagesByConv[activeConv.id].orEmpty(),
+                  hasMoreMessages = hasMoreMessagesByConv[activeConv.id] == true,
+                  loadingOlderMessages = loadingOlderMessages,
                   team = team,
                   templates = templates,
                   quickReplies = quickReplies,
@@ -194,6 +201,9 @@ class MainActivity : ComponentActivity() {
                 ChatListScreen(
                   user = user!!,
                   conversations = conversations,
+                  totalConversations = totalConversations,
+                  hasMoreConversations = hasMoreConversations,
+                  loadingMoreConversations = loadingMoreConversations,
                   unreadTotal = unreadTotal,
                   filter = filter,
                   search = search,
@@ -201,6 +211,7 @@ class MainActivity : ComponentActivity() {
                   onFilterChange = { vm.setFilter(it) },
                   onSearchChange = { vm.setSearch(it) },
                   onRefresh = { vm.refreshConversations() },
+                  onLoadMore = { vm.loadMoreConversations() },
                   onOpenChat = { vm.openConversation(it) },
                   onNewChat = { phone, name, done -> vm.startNewChat(phone, name, done) },
                   onLogout = { vm.logout() },

@@ -86,10 +86,11 @@ object ApiClient {
     }
   }
 
-  suspend fun getConversations(filter: String, search: String): ConversationsResponse {
+  suspend fun getConversations(filter: String, search: String, page: Int = 1): ConversationsResponse {
     val url = apiUrl("/conversations").toHttpUrlOrNull()!!.newBuilder()
       .addQueryParameter("filter", filter)
       .addQueryParameter("search", search)
+      .addQueryParameter("page", page.toString())
       .build()
     val req = Request.Builder().url(url).header("Accept", "application/json")
       .apply { Prefs.token?.let { header("Authorization", "Bearer $it") } }
@@ -113,10 +114,13 @@ object ApiClient {
     execute(authRequest("/conversations/$id/read").post("{}".toRequestBody(jsonMedia)).build(), Unit::class.java)
   }
 
-  suspend fun getMessages(convId: Long, beforeId: Long? = null): List<MessageDto> {
+  suspend fun getMessagesResponse(convId: Long, beforeId: Long? = null): MessagesResponse {
     val path = if (beforeId != null) "/conversations/$convId/messages?before=$beforeId" else "/conversations/$convId/messages"
-    return execute(authRequest(path).get().build(), MessagesResponse::class.java).data
+    return execute(authRequest(path).get().build(), MessagesResponse::class.java)
   }
+
+  suspend fun getMessages(convId: Long, beforeId: Long? = null): List<MessageDto> =
+    getMessagesResponse(convId, beforeId).data
 
   suspend fun sendText(convId: Long, text: String): MessageDto =
     execute(authRequest("/conversations/$convId/messages").post(jsonBody(mapOf("text" to text))).build(), SingleMessageResponse::class.java).data

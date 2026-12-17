@@ -45,6 +45,15 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
   private val _conversations = MutableStateFlow<List<ConversationDto>>(emptyList())
   val conversations: StateFlow<List<ConversationDto>> = _conversations
 
+  private val _totalConversations = MutableStateFlow(0)
+  val totalConversations: StateFlow<Int> = _totalConversations
+
+  private val _hasMoreConversations = MutableStateFlow(false)
+  val hasMoreConversations: StateFlow<Boolean> = _hasMoreConversations
+
+  private val _loadingMoreConversations = MutableStateFlow(false)
+  val loadingMoreConversations: StateFlow<Boolean> = _loadingMoreConversations
+
   private val _unreadTotal = MutableStateFlow(0)
   val unreadTotal: StateFlow<Int> = _unreadTotal
 
@@ -59,6 +68,14 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
 
   private val _messagesByConv = MutableStateFlow<Map<Long, List<MessageDto>>>(emptyMap())
   val messagesByConv: StateFlow<Map<Long, List<MessageDto>>> = _messagesByConv
+
+  private val _hasMoreMessagesByConv = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
+  val hasMoreMessagesByConv: StateFlow<Map<Long, Boolean>> = _hasMoreMessagesByConv
+
+  private val _loadingOlderMessages = MutableStateFlow(false)
+  val loadingOlderMessages: StateFlow<Boolean> = _loadingOlderMessages
+
+  private var convPage = 1
 
   private val _team = MutableStateFlow<List<UserDto>>(emptyList())
   val team: StateFlow<List<UserDto>> = _team
@@ -149,7 +166,11 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
       _user.value = null
       _activeConversationId.value = null
       _conversations.value = emptyList()
+      _totalConversations.value = 0
+      _hasMoreConversations.value = false
       _messagesByConv.value = emptyMap()
+      _hasMoreMessagesByConv.value = emptyMap()
+      convPage = 1
     }
   }
 
@@ -189,11 +210,34 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
   fun refreshConversations() {
     viewModelScope.launch {
       try {
-        val res = ApiClient.getConversations(_filter.value, _search.value)
+        val res = ApiClient.getConversations(_filter.value, _search.value, page = 1)
         _conversations.value = res.data
         _unreadTotal.value = res.counts?.unread ?: 0
+        _totalConversations.value = res.meta?.total ?: res.counts?.total ?: res.data.size
+        _hasMoreConversations.value = res.meta?.hasMore == true
+        convPage = 1
       } catch (e: Exception) {
         showToast(e.message)
+      }
+    }
+  }
+
+  fun loadMoreConversations() {
+    if (!_hasMoreConversations.value || _loadingMoreConversations.value) return
+    viewModelScope.launch {
+      _loadingMoreConversations.value = true
+      try {
+        val nextPage = convPage + 1
+        val res = ApiClient.getConversations(_filter.value, _search.value, page = nextPage)
+        val merged = (_conversations.value + res.data).distinctBy { it.id }
+        _conversations.value = merged
+        _totalConversations.value = res.meta?.total ?: res.counts?.total ?: merged.size
+        _hasMoreConversations.value = res.meta?.hasMore == true
+        convPage = nextPage
+      } catch (e: Exception) {
+        showToast(e.message)
+      } finally {
+        _loadingMoreConversations.value = false
       }
     }
   }
@@ -218,8 +262,9 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
     NotificationHelper.cancelMessageNotification(getApplication(), convId)
     viewModelScope.launch {
       try {
-        val msgs = ApiClient.getMessages(convId)
-        _messagesByConv.value = _messagesByConv.value + (convId to msgs)
+        val res = ApiClient.getMessagesResponse(convId)
+        _messagesByConv.value = _messagesByConv.value + (convId to res.data)
+        _hasMoreMessagesByConv.value = _hasMoreMessagesByConv.value + (convId to (res.meta?.hasMore == true))
         runCatching { ApiClient.markRead(convId) }
         _conversations.value = _conversations.value.map {
           if (it.id == convId) it.copy(unreadCount = 0) else it
@@ -238,15 +283,22 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   fun loadOlderMessages(convId: Long) {
+    if (_loadingOlderMessages.value) return
     val list = _messagesByConv.value[convId].orEmpty()
     val firstId = list.firstOrNull()?.id ?: return
     viewModelScope.launch {
-      runCatching {
-        val older = ApiClient.getMessages(convId, beforeId = firstId)
-        if (older.isNotEmpty()) {
-          val merged = (older + _messagesByConv.value[convId].orEmpty()).distinctBy { it.id }
+      _loadingOlderMessages.value = true
+      try {
+        val res = ApiClient.getMessagesResponse(convId, beforeId = firstId)
+        _hasMoreMessagesByConv.value = _hasMoreMessagesByConv.value + (convId to (res.meta?.hasMore == true))
+        if (res.data.isNotEmpty()) {
+          val merged = (res.data + _messagesByConv.value[convId].orEmpty()).distinctBy { it.id }
           _messagesByConv.value = _messagesByConv.value + (convId to merged)
         }
+      } catch (e: Exception) {
+        showToast(e.message)
+      } finally {
+        _loadingOlderMessages.value = false
       }
     }
   }

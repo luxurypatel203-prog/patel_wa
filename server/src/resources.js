@@ -48,9 +48,11 @@ export async function contactResource(c, withNotes = false) {
   return out
 }
 
-export async function conversationResource(conv, withNotes = false) {
-  const contact = await one('SELECT * FROM contacts WHERE id = ?', conv.contact_id)
-  const assignee = conv.assigned_user_id ? await one('SELECT id, name FROM users WHERE id = ?', conv.assigned_user_id) : null
+export async function conversationResource(conv, withNotes = false, prefetched = null) {
+  const contact = prefetched?.contact ?? await one('SELECT * FROM contacts WHERE id = ?', conv.contact_id)
+  const assignee = prefetched && 'assignee' in prefetched
+    ? prefetched.assignee
+    : (conv.assigned_user_id ? await one('SELECT id, name FROM users WHERE id = ?', conv.assigned_user_id) : null)
   const exp = windowExpiresAt(conv)
   return {
     id: conv.id,
@@ -65,9 +67,15 @@ export async function conversationResource(conv, withNotes = false) {
   }
 }
 
-export async function messageResource(m) {
-  const user = m.user_id ? await one('SELECT id, name FROM users WHERE id = ?', m.user_id) : null
-  const payload = m.payload ? JSON.parse(m.payload) : null
+export async function messageResource(m, prefetchedUser = undefined) {
+  const user = prefetchedUser !== undefined
+    ? prefetchedUser
+    : (m.user_id ? await one('SELECT id, name FROM users WHERE id = ?', m.user_id) : null)
+  let payload = null
+  if (m.payload) {
+    try { payload = JSON.parse(m.payload) } catch { payload = null }
+  }
+  const hasMedia = !!(m.media_path || m.media_id)
   return {
     id: m.id,
     conversation_id: m.conversation_id,
@@ -78,8 +86,8 @@ export async function messageResource(m) {
     error: m.error,
     wa_message_id: m.wa_message_id,
     reply_to_wa_id: m.reply_to_wa_id,
-    media_url: m.media_path ? signMedia(m.id) : null,
-    media_pending: !!m.media_id && !m.media_path && m.direction === 'in',
+    media_url: hasMedia ? signMedia(m.id) : null,
+    media_pending: false,
     media_mime: m.media_mime,
     file_name: m.file_name,
     file_size: m.file_size,

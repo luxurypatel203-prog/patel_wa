@@ -71,6 +71,7 @@ a { color: var(--accent); }
 .chip { height: 32px; padding: 0 14px; border-radius: 16px; border: 0; background: var(--bg); color: #3B4A54; font-size: 13px; font-weight: 500; }
 .chip.on { background: #D8F3EA; color: #0B5E4C; font-weight: 600; }
 .chatlist-items { flex: 1; overflow-y: auto; }
+.load-more-wrap { display: flex; justify-content: center; padding: 12px 16px; }
 .chat-item { width: 100%; display: flex; gap: 14px; padding: 12px 20px; align-items: center; background: #fff; border: 0; border-bottom: 1px solid #F2F4F5; text-align: left; }
 .chat-item:hover { background: #F7F8F9; }
 .chat-item.active { background: var(--bg); }

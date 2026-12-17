@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { IconAttach, IconClock, IconDownload, IconNote, IconPhone, IconPin, IconSend, IconTemplate, IconX, Ticks } from './icons.jsx'
 import { avatarColors, clockTime, dayLabel, fileSize, initials, windowLeft } from './utils.js'
 
-export default function ChatView({ conversation, messages, team, quickReplies, onSend, onLoadOlder, onUpdate, onOpenTemplates, onStartCall, onRequestCallPermission, callBusy }) {
+export default function ChatView({ conversation, messages, hasMoreMessages, team, quickReplies, onSend, onLoadOlder, onUpdate, onOpenTemplates, onStartCall, onRequestCallPermission, callBusy }) {
   const c = conversation
   const [text, setText] = useState('')
   const [noteMode, setNoteMode] = useState(false)
   const [files, setFiles] = useState([])
   const [sending, setSending] = useState(false)
+  const [loadingOlderUi, setLoadingOlderUi] = useState(false)
   const [, tick] = useState(0)
   const scrollRef = useRef(null)
   const fileRef = useRef(null)
@@ -25,15 +26,31 @@ export default function ChatView({ conversation, messages, team, quickReplies, o
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
   }, [messages.length])
 
+  const triggerLoadOlder = async () => {
+    if (!hasMoreMessages || loadingOlder.current) return
+    const el = scrollRef.current
+    loadingOlder.current = true
+    setLoadingOlderUi(true)
+    stickToBottom.current = false
+    const beforeHeight = el ? el.scrollHeight : 0
+    try {
+      const more = await onLoadOlder()
+      if (more && el) {
+        requestAnimationFrame(() => {
+          el.scrollTop = el.scrollHeight - beforeHeight
+        })
+      }
+    } finally {
+      loadingOlder.current = false
+      setLoadingOlderUi(false)
+    }
+  }
+
   const onScroll = async (e) => {
     const el = e.currentTarget
     stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-    if (el.scrollTop < 40 && !loadingOlder.current) {
-      loadingOlder.current = true
-      const before = el.scrollHeight
-      const more = await onLoadOlder()
-      if (more) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - before })
-      loadingOlder.current = !more // stop asking once history is exhausted
+    if (el.scrollTop < 40 && hasMoreMessages && !loadingOlder.current) {
+      await triggerLoadOlder()
     }
   }
 
@@ -126,6 +143,13 @@ export default function ChatView({ conversation, messages, team, quickReplies, o
       </header>
 
       <div className="messages" ref={scrollRef} onScroll={onScroll}>
+        {hasMoreMessages && (
+          <div className="load-more-wrap">
+            <button type="button" className="btn-soft" disabled={loadingOlderUi} onClick={triggerLoadOlder}>
+              {loadingOlderUi ? 'Loading older messages…' : 'Load older messages'}
+            </button>
+          </div>
+        )}
         {messages.map((m) => {
           const day = dayLabel(m.created_at)
           const showDay = day !== lastDay
