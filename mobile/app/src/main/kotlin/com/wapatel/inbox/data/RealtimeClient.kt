@@ -11,6 +11,7 @@ import org.json.JSONObject
 
 sealed class RealtimeEvent {
   data class MessageSaved(val message: MessageDto, val conversation: ConversationDto?) : RealtimeEvent()
+  data class MessageDeleted(val id: Long, val conversationId: Long, val conversation: ConversationDto?) : RealtimeEvent()
   data class ConversationUpdated(val conversation: ConversationDto) : RealtimeEvent()
   data class CallIncoming(val call: ActiveCallDto) : RealtimeEvent()
   data class CallAnswered(val callId: String, val sdpAnswer: String) : RealtimeEvent()
@@ -67,6 +68,19 @@ object RealtimeClient {
         val msg = gson.fromJson(msgObj.toString(), MessageDto::class.java)
         val conv = convObj?.let { gson.fromJson(it.toString(), ConversationDto::class.java) }
         _events.tryEmit(RealtimeEvent.MessageSaved(msg, conv))
+      }
+    }
+
+    s.on("message.deleted") { args ->
+      val obj = args.firstOrNull() as? JSONObject ?: return@on
+      runCatching {
+        val id = obj.optLong("id", 0L)
+        val convId = obj.optLong("conversation_id", 0L)
+        if (id > 0L && convId > 0L) {
+          val convObj = obj.optJSONObject("conversation")
+          val conv = convObj?.let { gson.fromJson(it.toString(), ConversationDto::class.java) }
+          _events.tryEmit(RealtimeEvent.MessageDeleted(id, convId, conv))
+        }
       }
     }
 

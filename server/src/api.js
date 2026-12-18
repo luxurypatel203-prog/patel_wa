@@ -302,6 +302,12 @@ api.post('/conversations/:id/messages', upload.single('file'), json, h(async (re
   }
 }))
 
+api.delete('/conversations/:id/messages/:messageId', h(async (req, res) => {
+  const conv = await findConv(req.params.id)
+  const result = await inbox.deleteMessage(conv, Number(req.params.messageId))
+  res.json(result)
+}))
+
 // ---- Google Maps URL / coordinate resolver for Send Location
 function parseLocationFromText(raw) {
   const s = String(raw || '').trim()

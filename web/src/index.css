@@ -199,9 +199,16 @@ a { color: var(--accent); }
 .msg-row { display: flex; align-items: center; gap: 6px; width: 100%; }
 .msg-row.in { justify-content: flex-start; }
 .msg-row.out { justify-content: flex-end; }
+.msg-row.note-row { justify-content: center; }
+.msg-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .reply-btn { width: 30px; height: 30px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, .85); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .15s ease, background .15s ease; flex-shrink: 0; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
 .msg-row:hover .reply-btn, .reply-btn:focus-visible { opacity: 1; }
 .reply-btn:hover { background: #fff; color: var(--accent); }
+.reply-btn.delete-btn:hover { background: #FFE4E6; color: #C0392B; }
+.delete-modal { max-width: 420px; }
+.delete-modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.btn-danger { height: 44px; padding: 0 18px; border-radius: 10px; border: 0; background: #D93025; color: #fff; font-weight: 600; font-size: 14px; }
+.btn-danger:hover:not(:disabled) { background: #B8231A; }
 .msg-wrap.highlight .bubble { outline: 2px solid var(--accent); box-shadow: 0 0 0 6px rgba(11, 122, 98, .18); transition: box-shadow .3s ease; }
 
 .quoted-card { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 0; margin-bottom: 6px; border: 0; border-radius: 7px; background: rgba(11, 20, 26, .06); text-align: left; overflow: hidden; }

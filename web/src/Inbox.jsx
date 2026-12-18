@@ -140,6 +140,14 @@ export default function Inbox({ user, onLogout }) {
     })
   }
 
+  const removeMessage = (convId, msgId) => {
+    setMessages((m) => {
+      const list = m[convId]
+      if (!list) return m
+      return { ...m, [convId]: list.filter((x) => x.id !== msgId) }
+    })
+  }
+
   // ---- realtime
   useEffect(() => {
     return subscribeInbox({
@@ -152,6 +160,10 @@ export default function Inbox({ user, onLogout }) {
         if (msg.direction === 'in' && document.visibilityState !== 'visible' && 'Notification' in window && Notification.permission === 'granted') {
           new Notification(conv?.contact?.display_name || 'New message', { body: msg.body || 'New media message' })
         }
+      },
+      onMessageDeleted: (e) => {
+        if (e?.conversation_id && e?.id) removeMessage(e.conversation_id, e.id)
+        if (e?.conversation) upsertConversation(e.conversation)
       },
       onConversation: upsertConversation,
       ...waCall.handlers,
@@ -176,6 +188,20 @@ export default function Inbox({ user, onLogout }) {
       if (r.data.status === 'failed') showError(r.data.error || 'Message failed')
       return true
     } catch (e) { showError(e); return false }
+  }
+
+  const deleteMessage = async (msgId) => {
+    const convId = activeRef.current
+    if (!convId || !msgId) return false
+    try {
+      const r = await api.del(`/conversations/${convId}/messages/${msgId}`)
+      removeMessage(convId, msgId)
+      if (r?.conversation) upsertConversation(r.conversation)
+      return true
+    } catch (e) {
+      showError(e)
+      return false
+    }
   }
 
   const resolveLocation = (input) => api.post('/resolve-location', { input })
@@ -268,6 +294,7 @@ export default function Inbox({ user, onLogout }) {
             team={team}
             quickReplies={quickReplies}
             onSend={send}
+            onDeleteMessage={deleteMessage}
             onResolveLocation={resolveLocation}
             onSearchLocation={searchLocation}
             onReverseLocation={reverseLocation}

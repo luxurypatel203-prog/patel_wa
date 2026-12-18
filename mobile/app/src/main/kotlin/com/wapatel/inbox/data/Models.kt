@@ -157,6 +157,12 @@ data class SingleMessageResponse(
   val data: MessageDto,
 )
 
+data class DeleteMessageResponse(
+  val ok: Boolean = true,
+  val id: Long = 0,
+  val conversation: ConversationDto? = null,
+)
+
 data class TemplateDto(
   val id: Long,
   val name: String,

@@ -23,12 +23,14 @@ function formatTimer(sec) {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export default function ChatView({ conversation, messages, hasMoreMessages, team, quickReplies, onSend, onResolveLocation, onSearchLocation, onReverseLocation, onError, onLoadOlder, onUpdate, onOpenTemplates, onStartCall, onRequestCallPermission, callBusy }) {
+export default function ChatView({ conversation, messages, hasMoreMessages, team, quickReplies, onSend, onDeleteMessage, onResolveLocation, onSearchLocation, onReverseLocation, onError, onLoadOlder, onUpdate, onOpenTemplates, onStartCall, onRequestCallPermission, callBusy }) {
   const c = conversation
   const [text, setText] = useState('')
   const [noteMode, setNoteMode] = useState(false)
   const [files, setFiles] = useState([])
   const [replyTo, setReplyTo] = useState(null)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [deleting, setDeleting] = useState(false)
   const [showLocation, setShowLocation] = useState(false)
   const [highlightId, setHighlightId] = useState(null)
   const [recording, setRecording] = useState(false)
@@ -303,6 +305,7 @@ export default function ChatView({ conversation, messages, hasMoreMessages, team
                 contactName={c.contact.display_name}
                 canReply={canFreeForm && !!m.wa_message_id && m.wa_message_id.startsWith('wamid.')}
                 onReply={() => pickReply(m)}
+                onDelete={() => setDeleteTarget(m)}
                 onJumpQuoted={jumpToMessage}
               />
             </div>
@@ -406,22 +409,71 @@ export default function ChatView({ conversation, messages, hasMoreMessages, team
           onSend={sendLocation}
         />
       )}
+      {deleteTarget && (
+        <div className="modal-backdrop" onMouseDown={(e) => !deleting && e.target === e.currentTarget && setDeleteTarget(null)}>
+          <div className="modal delete-modal" role="dialog" aria-modal="true" aria-label="Delete message">
+            <div className="modal-head">
+              <h2>Delete message for me?</h2>
+              <button type="button" className="icon-btn" aria-label="Close" disabled={deleting} onClick={() => setDeleteTarget(null)}><IconX /></button>
+            </div>
+            <p className="muted" style={{ margin: '0 0 18px', fontSize: 14, lineHeight: 1.5 }}>
+              This will delete the message from your inbox panel &amp; app. The customer&apos;s WhatsApp copy is not affected.
+            </p>
+            <div className="delete-modal-actions">
+              <button type="button" className="btn-outline" style={{ padding: '0 18px' }} disabled={deleting} onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={deleting}
+                onClick={async () => {
+                  setDeleting(true)
+                  const ok = await onDeleteMessage?.(deleteTarget.id)
+                  setDeleting(false)
+                  if (ok) {
+                    if (replyTo?.id === deleteTarget.id) setReplyTo(null)
+                    setDeleteTarget(null)
+                  }
+                }}
+              >
+                {deleting ? 'Deleting…' : 'Delete for me'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   )
 }
 
-function Bubble({ m, quoted, contactName, canReply, onReply, onJumpQuoted }) {
+function Bubble({ m, quoted, contactName, canReply, onReply, onDelete, onJumpQuoted }) {
   if (m.direction === 'note') {
-    return <div className="note-pill">Internal note by {m.user?.name || 'staff'}: {m.body}</div>
+    return (
+      <div className="msg-row note-row">
+        <div className="note-pill">Internal note by {m.user?.name || 'staff'}: {m.body}</div>
+        <button type="button" className="reply-btn delete-btn" title="Delete for me" aria-label="Delete note" onClick={onDelete}>
+          <IconTrash size={14} />
+        </button>
+      </div>
+    )
   }
   const out = m.direction === 'out'
-  return (
-    <div className={`msg-row ${out ? 'out' : 'in'}`}>
-      {out && canReply && (
+  const actions = (
+    <div className="msg-actions">
+      {canReply && (
         <button type="button" className="reply-btn" title="Reply / Tag message" aria-label="Reply to message" onClick={onReply}>
           <IconReply size={16} />
         </button>
       )}
+      <button type="button" className="reply-btn delete-btn" title="Delete for me" aria-label="Delete message for me" onClick={onDelete}>
+        <IconTrash size={15} />
+      </button>
+    </div>
+  )
+  return (
+    <div className={`msg-row ${out ? 'out' : 'in'}`}>
+      {out && actions}
       <div className={`bubble ${out ? 'out' : 'in'} ${m.type === 'image' || m.type === 'video' || m.type === 'location' ? 'media' : ''}`}>
         {out && m.user && <div className="bubble-author">{m.user.name}</div>}
         {m.type === 'template' && <div className="bubble-tag">Template</div>}
@@ -446,11 +498,7 @@ function Bubble({ m, quoted, contactName, canReply, onReply, onJumpQuoted }) {
         </div>
         {m.status === 'failed' && <div className="bubble-error">{m.error || 'Not delivered'}</div>}
       </div>
-      {!out && canReply && (
-        <button type="button" className="reply-btn" title="Reply / Tag message" aria-label="Reply to message" onClick={onReply}>
-          <IconReply size={16} />
-        </button>
-      )}
+      {!out && actions}
     </div>
   )
 }

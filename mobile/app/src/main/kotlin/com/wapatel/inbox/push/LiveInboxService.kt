@@ -124,6 +124,7 @@ class LiveInboxService : Service() {
           is RealtimeEvent.CallAccepted -> WebRtcCallManager.onSocketCallAccepted(ev.callId)
           is RealtimeEvent.CallTerminated -> WebRtcCallManager.onCallTerminated(ev.callId)
           is RealtimeEvent.CallStatus -> WebRtcCallManager.onCallStatus(ev.callId, ev.status)
+          is RealtimeEvent.MessageDeleted -> {}
           is RealtimeEvent.ConversationUpdated -> {}
         }
       }

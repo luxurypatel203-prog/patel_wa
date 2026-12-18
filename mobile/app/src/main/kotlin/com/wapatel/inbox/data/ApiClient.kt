@@ -128,6 +128,9 @@ object ApiClient {
     return execute(authRequest("/conversations/$convId/messages").post(jsonBody(body)).build(), SingleMessageResponse::class.java).data
   }
 
+  suspend fun deleteMessage(convId: Long, messageId: Long): DeleteMessageResponse =
+    execute(authRequest("/conversations/$convId/messages/$messageId").delete().build(), DeleteMessageResponse::class.java)
+
   suspend fun sendNote(convId: Long, note: String): MessageDto =
     execute(authRequest("/conversations/$convId/messages").post(jsonBody(mapOf("note" to note))).build(), SingleMessageResponse::class.java).data
 

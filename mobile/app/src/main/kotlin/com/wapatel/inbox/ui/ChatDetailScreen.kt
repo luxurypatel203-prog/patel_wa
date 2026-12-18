@@ -171,6 +171,7 @@ fun ChatDetailScreen(
   onBack: () -> Unit,
   onLoadOlder: () -> Unit,
   onSendText: (String, String?) -> Unit,
+  onDeleteMessage: (Long, () -> Unit) -> Unit,
   onSendNote: (String) -> Unit,
   onSendFiles: (List<Uri>, String?, String?) -> Unit,
   onSendVoice: (File, String, String?) -> Unit,
@@ -195,6 +196,7 @@ fun ChatDetailScreen(
   var text by remember(conversation.id) { mutableStateOf("") }
   var noteMode by remember(conversation.id) { mutableStateOf(false) }
   var replyTo by remember(conversation.id) { mutableStateOf<MessageDto?>(null) }
+  var deleteTarget by remember(conversation.id) { mutableStateOf<MessageDto?>(null) }
   var showLocationDialog by remember { mutableStateOf(false) }
   var showMenu by remember { mutableStateOf(false) }
   var showAssignDialog by remember { mutableStateOf(false) }
@@ -529,6 +531,7 @@ fun ChatDetailScreen(
             noteMode = false
             replyTo = m
           },
+          onDelete = { deleteTarget = m },
           onJumpQuoted = { targetId ->
             val targetIdx = messages.indexOfFirst { it.id == targetId }
             if (targetIdx >= 0) {
@@ -830,6 +833,35 @@ fun ChatDetailScreen(
     )
   }
 
+  deleteTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { deleteTarget = null },
+      title = { Text("Delete message for me?") },
+      text = {
+        Text(
+          "This will remove the message from your inbox panel and app. The customer's WhatsApp copy is not affected.",
+          fontSize = 14.sp,
+          color = WaMuted,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val id = target.id
+            onDeleteMessage(id) {
+              if (replyTo?.id == id) replyTo = null
+              deleteTarget = null
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD93025)),
+        ) { Text("Delete for me") }
+      },
+      dismissButton = {
+        TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+      },
+    )
+  }
+
   if (showTemplateDialog) {
     TemplatePickerDialog(
       templates = templates,
@@ -882,11 +914,16 @@ private fun MessageBubble(
   contactName: String,
   canReply: Boolean,
   onReply: () -> Unit,
+  onDelete: () -> Unit,
   onJumpQuoted: (Long) -> Unit,
   onOpenUrl: (String) -> Unit,
 ) {
   if (m.direction == "note") {
-    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+      horizontalArrangement = Arrangement.Center,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
       Surface(color = WaNoteBg, shape = RoundedCornerShape(8.dp), shadowElevation = 1.dp) {
         Text(
           text = "Note (${m.user?.name ?: "staff"}): ${m.body.orEmpty()}",
@@ -894,6 +931,9 @@ private fun MessageBubble(
           fontSize = 12.sp,
           modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
         )
+      }
+      IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
+        Icon(Icons.Default.Delete, contentDescription = "Delete for me", tint = WaMuted, modifier = Modifier.size(15.dp))
       }
     }
     return
@@ -912,9 +952,16 @@ private fun MessageBubble(
     horizontalArrangement = if (isOut) Arrangement.End else Arrangement.Start,
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    if (isOut && canReply) {
-      IconButton(onClick = onReply, modifier = Modifier.size(30.dp)) {
-        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply / Tag", tint = WaMuted, modifier = Modifier.size(17.dp))
+    if (isOut) {
+      Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (canReply) {
+          IconButton(onClick = onReply, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply / Tag", tint = WaMuted, modifier = Modifier.size(16.dp))
+          }
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+          Icon(Icons.Default.Delete, contentDescription = "Delete for me", tint = WaMuted, modifier = Modifier.size(15.dp))
+        }
       }
     }
     Surface(
@@ -1105,9 +1152,16 @@ private fun MessageBubble(
         }
       }
     }
-    if (!isOut && canReply) {
-      IconButton(onClick = onReply, modifier = Modifier.size(30.dp)) {
-        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply / Tag", tint = WaMuted, modifier = Modifier.size(17.dp))
+    if (!isOut) {
+      Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (canReply) {
+          IconButton(onClick = onReply, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply / Tag", tint = WaMuted, modifier = Modifier.size(16.dp))
+          }
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+          Icon(Icons.Default.Delete, contentDescription = "Delete for me", tint = WaMuted, modifier = Modifier.size(15.dp))
+        }
       }
     }
   }

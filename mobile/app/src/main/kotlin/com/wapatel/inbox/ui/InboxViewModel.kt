@@ -106,6 +106,7 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
       RealtimeClient.events.collect { ev ->
         when (ev) {
           is RealtimeEvent.MessageSaved -> onMessageSaved(ev.message, ev.conversation)
+          is RealtimeEvent.MessageDeleted -> onMessageDeleted(ev.conversationId, ev.id, ev.conversation)
           is RealtimeEvent.ConversationUpdated -> upsertConversation(ev.conversation)
           is RealtimeEvent.CallIncoming -> WebRtcCallManager.onSocketIncomingCall(ev.call)
           is RealtimeEvent.CallAnswered -> WebRtcCallManager.onSocketCallAnswered(ev.callId, ev.sdpAnswer)
@@ -314,6 +315,18 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
         val msg = ApiClient.sendText(convId, clean, replyToWaId)
         upsertMessage(msg)
         if (msg.status == "failed") showToast(msg.error ?: "Message failed")
+      } catch (e: Exception) {
+        showToast(e.message)
+      }
+    }
+  }
+
+  fun deleteMessage(convId: Long, messageId: Long, onDone: () -> Unit = {}) {
+    viewModelScope.launch {
+      try {
+        val res = ApiClient.deleteMessage(convId, messageId)
+        onMessageDeleted(convId, messageId, res.conversation)
+        onDone()
       } catch (e: Exception) {
         showToast(e.message)
       }
@@ -571,5 +584,14 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
     if (message.direction == "in" && _activeConversationId.value == message.conversationId && Prefs.isAppForeground) {
       viewModelScope.launch { runCatching { ApiClient.markRead(message.conversationId) } }
     }
+  }
+
+  private fun onMessageDeleted(convId: Long, messageId: Long, conversation: ConversationDto?) {
+    val map = _messagesByConv.value
+    val list = map[convId]
+    if (list != null) {
+      _messagesByConv.value = map + (convId to list.filterNot { it.id == messageId })
+    }
+    if (conversation != null) upsertConversation(conversation)
   }
 }

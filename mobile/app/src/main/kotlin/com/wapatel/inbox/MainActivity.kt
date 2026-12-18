@@ -184,6 +184,7 @@ class MainActivity : ComponentActivity() {
                   onBack = { vm.closeConversation() },
                   onLoadOlder = { vm.loadOlderMessages(activeConv.id) },
                   onSendText = { txt, replyWa -> vm.sendText(activeConv.id, txt, replyWa) },
+                  onDeleteMessage = { msgId, done -> vm.deleteMessage(activeConv.id, msgId, done) },
                   onSendNote = { vm.sendNote(activeConv.id, it) },
                   onSendFiles = { uris, cap, replyWa -> vm.sendFiles(activeConv.id, this@MainActivity, uris, cap, replyWa) },
                   onSendVoice = { file, mime, replyWa -> vm.sendVoice(activeConv.id, file, mime, replyWa) },

@@ -32,6 +32,43 @@ export async function emitConversation(conversationId) {
   if (conv && io) io.to('inbox').emit('conversation.updated', { conversation: await conversationResource(conv) })
 }
 
+export async function deleteMessage(conv, messageId) {
+  const m = await one('SELECT * FROM messages WHERE id = ? AND conversation_id = ?', Number(messageId), conv.id)
+  if (!m) throw new UserError('Message not found.', 404)
+
+  if (m.media_path) {
+    const rel = m.media_path.replace(/\\/g, '/')
+    const file = path.resolve(config.storageDir, rel)
+    if (file.startsWith(config.storageDir + path.sep) && fs.existsSync(file)) {
+      fs.unlink(file, () => {})
+    }
+  }
+
+  await run('DELETE FROM messages WHERE id = ? AND conversation_id = ?', m.id, conv.id)
+
+  const latest = await one(
+    `SELECT * FROM messages WHERE conversation_id = ? AND direction != 'note' ORDER BY id DESC LIMIT 1`,
+    conv.id,
+  )
+  if (latest) {
+    await run(
+      'UPDATE conversations SET last_message_preview = ?, last_message_at = ? WHERE id = ?',
+      preview(latest),
+      latest.created_at || conv.last_message_at,
+      conv.id,
+    )
+  } else {
+    await run('UPDATE conversations SET last_message_preview = ? WHERE id = ?', '', conv.id)
+  }
+
+  const updatedConv = await one('SELECT * FROM conversations WHERE id = ?', conv.id)
+  const convJson = updatedConv ? await conversationResource(updatedConv) : null
+  if (io) {
+    io.to('inbox').emit('message.deleted', { id: m.id, conversation_id: conv.id, conversation: convJson })
+  }
+  return { ok: true, id: m.id, conversation: convJson }
+}
+
 export class UserError extends Error {
   constructor(message, status = 422) {
     super(message)
