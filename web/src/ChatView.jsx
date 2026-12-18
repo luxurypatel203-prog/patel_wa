@@ -23,7 +23,7 @@ function formatTimer(sec) {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export default function ChatView({ conversation, messages, hasMoreMessages, team, quickReplies, onSend, onResolveLocation, onError, onLoadOlder, onUpdate, onOpenTemplates, onStartCall, onRequestCallPermission, callBusy }) {
+export default function ChatView({ conversation, messages, hasMoreMessages, team, quickReplies, onSend, onResolveLocation, onSearchLocation, onReverseLocation, onError, onLoadOlder, onUpdate, onOpenTemplates, onStartCall, onRequestCallPermission, callBusy }) {
   const c = conversation
   const [text, setText] = useState('')
   const [noteMode, setNoteMode] = useState(false)
@@ -259,19 +259,10 @@ export default function ChatView({ conversation, messages, hasMoreMessages, team
           className="btn-call"
           disabled={callBusy}
           onClick={() => onStartCall?.(c)}
-          title="Call customer on WhatsApp (requires customer call permission)"
+          title="Call customer on WhatsApp"
         >
           <IconPhone size={16} /> Call
         </button>
-        {canFreeForm && (
-          <button
-            className="btn-soft"
-            onClick={() => onRequestCallPermission?.(c)}
-            title="Send WhatsApp Call Permission Request to customer"
-          >
-            Ask call permission
-          </button>
-        )}
         <label className="select-wrap">
           <span className="sr-only">Assigned to</span>
           <select value={c.assignee?.id || ''} onChange={(e) => onUpdate({ assigned_user_id: e.target.value ? Number(e.target.value) : null })}>
@@ -410,6 +401,8 @@ export default function ChatView({ conversation, messages, hasMoreMessages, team
           contactName={c.contact.display_name}
           onClose={() => setShowLocation(false)}
           onResolve={onResolveLocation}
+          onSearch={onSearchLocation}
+          onReverse={onReverseLocation}
           onSend={sendLocation}
         />
       )}
@@ -429,7 +422,7 @@ function Bubble({ m, quoted, contactName, canReply, onReply, onJumpQuoted }) {
           <IconReply size={16} />
         </button>
       )}
-      <div className={`bubble ${out ? 'out' : 'in'} ${m.type === 'image' || m.type === 'video' ? 'media' : ''}`}>
+      <div className={`bubble ${out ? 'out' : 'in'} ${m.type === 'image' || m.type === 'video' || m.type === 'location' ? 'media' : ''}`}>
         {out && m.user && <div className="bubble-author">{m.user.name}</div>}
         {m.type === 'template' && <div className="bubble-tag">Template</div>}
         {quoted && (
@@ -501,16 +494,18 @@ function Content({ m }) {
       )
     case 'location': {
       const loc = m.location
-      const href = loc ? `https://maps.google.com/?q=${loc.latitude},${loc.longitude}` : null
+      const lat = loc ? Number(loc.latitude) : NaN
+      const lng = loc ? Number(loc.longitude) : NaN
+      const valid = Number.isFinite(lat) && Number.isFinite(lng)
+      const href = valid ? `https://maps.google.com/?q=${lat},${lng}` : null
       const title = loc?.name || m.body || 'Shared location'
-      const sub = loc?.address || (loc ? `${Number(loc.latitude).toFixed(5)}, ${Number(loc.longitude).toFixed(5)}` : '')
+      const sub = loc?.address || (valid ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : '')
       return (
-        <a className="loc-card" href={href || undefined} target="_blank" rel="noreferrer">
-          <div className="loc-pin-badge"><IconPin size={18} /></div>
-          <div className="loc-card-body">
+        <a className="loc-wa-card" href={href || undefined} target="_blank" rel="noreferrer">
+          {valid && <MapSnapshot lat={lat} lng={lng} />}
+          <div className="loc-wa-info">
             <div className="loc-card-title">{title}</div>
             {sub && sub !== title && <div className="loc-card-sub">{sub}</div>}
-            {href && <div className="loc-card-link">Open in Google Maps ↗</div>}
           </div>
         </a>
       )
@@ -524,4 +519,41 @@ function Content({ m }) {
     default:
       return <div className="bubble-text">{m.body}</div>
   }
+}
+
+function MapSnapshot({ lat, lng, zoom = 15 }) {
+  const n = 2 ** zoom
+  const xFloat = ((lng + 180) / 360) * n
+  const latRad = (lat * Math.PI) / 180
+  const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
+  const tx = Math.floor(xFloat)
+  const ty = Math.floor(yFloat)
+  const fx = (xFloat - tx) * 256
+  const fy = (yFloat - ty) * 256
+  const width = 280
+  const height = 148
+  const offsetX = Math.round(width / 2 - (256 + fx))
+  const offsetY = Math.round(height / 2 - (256 + fy))
+  const tiles = []
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const x = ((tx + dx) % n + n) % n
+      const y = Math.max(0, Math.min(n - 1, ty + dy))
+      tiles.push({ key: `${dx},${dy}`, url: `https://a.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${x}/${y}@2x.png` })
+    }
+  }
+  return (
+    <div className="loc-map-snap" style={{ width, height }}>
+      <div className="loc-map-grid" style={{ left: offsetX, top: offsetY }}>
+        {tiles.map((t) => <img key={t.key} src={t.url} alt="" loading="lazy" draggable={false} />)}
+      </div>
+      <div className="loc-map-pin" aria-hidden="true">
+        <svg width="30" height="38" viewBox="0 0 36 44" fill="none">
+          <ellipse cx="18" cy="40" rx="7" ry="3" fill="rgba(0,0,0,0.24)" />
+          <path d="M18 2C9.716 2 3 8.716 3 17C3 27.5 18 40 18 40C18 40 33 27.5 33 17C33 8.716 26.284 2 18 2Z" fill="#EA4335" stroke="#FFFFFF" strokeWidth="2.5" />
+          <circle cx="18" cy="16.5" r="5.5" fill="#FFFFFF" />
+        </svg>
+      </div>
+    </div>
+  )
 }

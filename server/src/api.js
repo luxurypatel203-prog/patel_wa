@@ -361,6 +361,84 @@ api.post('/resolve-location', json, h(async (req, res) => {
   res.json({ data: parsed })
 }))
 
+// ---- WhatsApp-style place search & reverse geocoding (OpenStreetMap Nominatim)
+const GEO_HEADERS = {
+  'User-Agent': 'WA-Patel-Inbox/1.0 (https://inbox.rpatellogistics.com)',
+  'Accept-Language': 'en',
+  Accept: 'application/json',
+}
+
+api.get('/location/search', h(async (req, res) => {
+  const q = str(req.query.q, 200)
+  if (q.length < 2) return res.json({ data: [] })
+
+  // If user pasted coordinates or a Google Maps link into the search box, resolve directly
+  const direct = parseLocationFromText(q)
+  if (direct) {
+    return res.json({
+      data: [{
+        name: direct.name || `${direct.latitude.toFixed(5)}, ${direct.longitude.toFixed(5)}`,
+        address: direct.name || `${direct.latitude.toFixed(5)}, ${direct.longitude.toFixed(5)}`,
+        latitude: direct.latitude,
+        longitude: direct.longitude,
+      }],
+    })
+  }
+
+  const url = new URL('https://nominatim.openstreetmap.org/search')
+  url.searchParams.set('format', 'jsonv2')
+  url.searchParams.set('addressdetails', '1')
+  url.searchParams.set('limit', '8')
+  url.searchParams.set('q', q)
+  const lat = Number(req.query.lat)
+  const lng = Number(req.query.lng)
+  if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+    url.searchParams.set('viewbox', `${lng - 0.5},${lat + 0.5},${lng + 0.5},${lat - 0.5}`)
+  }
+
+  const r = await fetch(url, { headers: GEO_HEADERS, signal: AbortSignal.timeout(8000) })
+  if (!r.ok) return res.json({ data: [] })
+  const items = await r.json().catch(() => [])
+  const data = (Array.isArray(items) ? items : []).map((x) => {
+    const parts = String(x.display_name || '').split(',').map((p) => p.trim()).filter(Boolean)
+    const name = (x.name || parts[0] || 'Selected place').trim()
+    const address = parts.slice(parts[0]?.toLowerCase() === name.toLowerCase() ? 1 : 0, 5).join(', ') || x.display_name || ''
+    return {
+      name,
+      address,
+      latitude: Number(x.lat),
+      longitude: Number(x.lon),
+    }
+  }).filter((x) => Number.isFinite(x.latitude) && Number.isFinite(x.longitude))
+
+  res.json({ data })
+}))
+
+api.get('/location/reverse', h(async (req, res) => {
+  const lat = Number(req.query.lat)
+  const lng = Number(req.query.lng)
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    throw bad('Invalid coordinates.')
+  }
+  const url = new URL('https://nominatim.openstreetmap.org/reverse')
+  url.searchParams.set('format', 'jsonv2')
+  url.searchParams.set('lat', String(lat))
+  url.searchParams.set('lon', String(lng))
+  url.searchParams.set('zoom', '18')
+  url.searchParams.set('addressdetails', '1')
+
+  const r = await fetch(url, { headers: GEO_HEADERS, signal: AbortSignal.timeout(8000) })
+  if (!r.ok) {
+    return res.json({ data: { name: 'Dropped pin', address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, latitude: lat, longitude: lng } })
+  }
+  const j = await r.json().catch(() => ({}))
+  const a = j.address || {}
+  const name = (j.name || a.amenity || a.building || a.shop || a.office || a.road || a.neighbourhood || a.suburb || a.city || 'Selected location').trim()
+  const addrParts = [a.house_number, a.road, a.neighbourhood || a.suburb, a.city || a.town || a.village, a.state, a.postcode].filter(Boolean)
+  const address = addrParts.length ? addrParts.join(', ') : (j.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`)
+  res.json({ data: { name, address, latitude: lat, longitude: lng } })
+}))
+
 // ---- contacts
 const findContact = async (id) => {
   const c = await one('SELECT * FROM contacts WHERE id = ?', Number(id))

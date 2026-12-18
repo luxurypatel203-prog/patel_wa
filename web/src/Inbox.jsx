@@ -179,6 +179,15 @@ export default function Inbox({ user, onLogout }) {
   }
 
   const resolveLocation = (input) => api.post('/resolve-location', { input })
+  const searchLocation = (q, lat, lng) => {
+    const qs = new URLSearchParams({ q })
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      qs.set('lat', String(lat))
+      qs.set('lng', String(lng))
+    }
+    return api.get(`/location/search?${qs}`)
+  }
+  const reverseLocation = (lat, lng) => api.get(`/location/reverse?lat=${lat}&lng=${lng}`)
 
   const updateConversation = async (patch) => {
     try { upsertConversation((await api.patch(`/conversations/${activeId}`, patch)).data) } catch (e) { showError(e) }
@@ -260,6 +269,8 @@ export default function Inbox({ user, onLogout }) {
             quickReplies={quickReplies}
             onSend={send}
             onResolveLocation={resolveLocation}
+            onSearchLocation={searchLocation}
+            onReverseLocation={reverseLocation}
             onError={showError}
             onLoadOlder={loadOlder}
             onUpdate={updateConversation}

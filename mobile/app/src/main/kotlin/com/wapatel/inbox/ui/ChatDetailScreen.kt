@@ -11,6 +11,9 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,6 +71,7 @@ import androidx.compose.material.icons.filled.PermPhoneMsg
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Topic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -113,14 +117,24 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.wapatel.inbox.data.ConversationDto
 import com.wapatel.inbox.data.MessageDto
+import com.wapatel.inbox.data.PlaceSuggestionDto
 import com.wapatel.inbox.data.QuickReplyDto
 import com.wapatel.inbox.data.QuotedMessageDto
 import com.wapatel.inbox.data.ResolvedLocationDto
 import com.wapatel.inbox.data.TemplateDto
 import com.wapatel.inbox.data.UserDto
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.tan
 import com.wapatel.inbox.ui.theme.WaAccent
 import com.wapatel.inbox.ui.theme.WaAccentBright
 import com.wapatel.inbox.ui.theme.WaBg
@@ -162,6 +176,8 @@ fun ChatDetailScreen(
   onSendVoice: (File, String, String?) -> Unit,
   onSendLocation: (Double, Double, String?, String?, String?, () -> Unit) -> Unit,
   onResolveLocation: suspend (String) -> ResolvedLocationDto,
+  onSearchLocation: suspend (String, Double?, Double?) -> List<PlaceSuggestionDto>,
+  onReverseLocation: suspend (Double, Double) -> PlaceSuggestionDto,
   onRunWithMic: (() -> Unit) -> Unit,
   onShowToast: (String) -> Unit,
   onSendTemplate: (Long, List<String>, () -> Unit) -> Unit,
@@ -394,11 +410,6 @@ fun ChatDetailScreen(
 
         IconButton(onClick = onStartCall, enabled = !callActive, modifier = Modifier.size(40.dp)) {
           Icon(Icons.Default.Call, contentDescription = "Call customer", tint = Color.White)
-        }
-        if (canFreeForm) {
-          IconButton(onClick = onRequestCallPermission, modifier = Modifier.size(40.dp)) {
-            Icon(Icons.Default.PermPhoneMsg, contentDescription = "Ask call permission", tint = Color.White)
-          }
         }
         Box {
           IconButton(onClick = { showMenu = true }, modifier = Modifier.size(40.dp)) {
@@ -807,6 +818,8 @@ fun ChatDetailScreen(
       contactName = conversation.contact.displayName,
       onDismiss = { showLocationDialog = false },
       onResolveLink = onResolveLocation,
+      onSearchPlace = onSearchLocation,
+      onReverseGeocode = onReverseLocation,
       onSend = { lat, lng, name, address ->
         val replyWa = replyTo?.waMessageId
         onSendLocation(lat, lng, name, address, replyWa) {
@@ -1021,31 +1034,42 @@ private fun MessageBubble(
             val title = loc?.name?.takeIf { it.isNotBlank() } ?: m.body ?: "Shared location"
             val subtitle = loc?.address?.takeIf { it.isNotBlank() }
               ?: loc?.let { "%.5f, %.5f".format(it.latitude, it.longitude) }
-            Row(
-              verticalAlignment = Alignment.Top,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
               modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color(0x100B7A62))
-                .clickable(enabled = url != null) { url?.let(onOpenUrl) }
-                .padding(8.dp),
+                .background(Color(0x0E0B7A62))
+                .clickable(enabled = url != null) { url?.let(onOpenUrl) },
             ) {
-              Box(
-                modifier = Modifier
-                  .size(34.dp)
-                  .background(Color(0xFFE7F3EF), RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(Icons.Default.LocationOn, contentDescription = null, tint = WaAccent, modifier = Modifier.size(20.dp))
+              if (loc != null) {
+                val tileUrl = remember(loc.latitude, loc.longitude) {
+                  locationMapTileUrl(loc.latitude, loc.longitude, 15)
+                }
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(132.dp)
+                    .background(Color(0xFFE4ECE9)),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  AsyncImage(
+                    model = tileUrl,
+                    contentDescription = "Map preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                  )
+                  Icon(
+                    Icons.Default.LocationOn,
+                    contentDescription = null,
+                    tint = Color(0xFFEA4335),
+                    modifier = Modifier.size(34.dp),
+                  )
+                }
               }
-              Column(modifier = Modifier.weight(1f)) {
+              Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                 Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF111B21))
                 if (!subtitle.isNullOrBlank() && subtitle != title) {
                   Text(subtitle, fontSize = 12.sp, color = WaMuted)
-                }
-                if (url != null) {
-                  Text("Open in Google Maps ↗", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = WaAccent)
                 }
               }
             }
@@ -1208,25 +1232,133 @@ private fun AudioMessagePlayer(url: String?, isVoice: Boolean) {
   }
 }
 
-@SuppressLint("MissingPermission")
+private fun locationMapTileUrl(lat: Double, lng: Double, zoom: Int = 15): String {
+  val n = 2.0.pow(zoom)
+  val x = floor(((lng + 180.0) / 360.0) * n).toInt().coerceIn(0, n.toInt() - 1)
+  val latRad = lat * PI / 180.0
+  val y = floor(((1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0) * n).toInt().coerceIn(0, n.toInt() - 1)
+  return "https://a.basemaps.cartocdn.com/rastertiles/voyager/$zoom/$x/$y@2x.png"
+}
+
+private fun buildLeafletMapHtml(initLat: Double, initLng: Double): String = """
+<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#E4ECE9;}
+  .wa-pin{background:transparent;border:0;}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  var map = L.map('map', { zoomControl: true }).setView([$initLat, $initLng], 14);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    subdomains: 'abcd', maxZoom: 19
+  }).addTo(map);
+  var pinIcon = L.divIcon({
+    className: 'wa-pin',
+    html: '<svg width="36" height="44" viewBox="0 0 36 44" fill="none"><ellipse cx="18" cy="40" rx="7" ry="3" fill="rgba(0,0,0,0.22)"/><path d="M18 2C9.716 2 3 8.716 3 17C3 27.5 18 40 18 40C18 40 33 27.5 33 17C33 8.716 26.284 2 18 2Z" fill="#EA4335" stroke="#FFFFFF" stroke-width="2.5"/><circle cx="18" cy="16.5" r="5.5" fill="#FFFFFF"/></svg>',
+    iconSize: [36, 44], iconAnchor: [18, 40]
+  });
+  var marker = L.marker([$initLat, $initLng], { draggable: true, icon: pinIcon }).addTo(map);
+  function notify(lat, lng) {
+    if (window.AndroidMap && window.AndroidMap.onPinMoved) window.AndroidMap.onPinMoved(lat, lng);
+  }
+  marker.on('dragend', function() { var p = marker.getLatLng(); notify(p.lat, p.lng); });
+  map.on('click', function(e) { marker.setLatLng(e.latlng); notify(e.latlng.lat, e.latlng.lng); });
+  window.movePin = function(lat, lng, z) {
+    marker.setLatLng([lat, lng]);
+    map.setView([lat, lng], z || 16, { animate: true });
+  };
+</script>
+</body>
+</html>
+""".trimIndent()
+
+@SuppressLint("MissingPermission", "SetJavaScriptEnabled")
 @Composable
 private fun SendLocationDialog(
   contactName: String,
   onDismiss: () -> Unit,
   onResolveLink: suspend (String) -> ResolvedLocationDto,
+  onSearchPlace: suspend (String, Double?, Double?) -> List<PlaceSuggestionDto>,
+  onReverseGeocode: suspend (Double, Double) -> PlaceSuggestionDto,
   onSend: (lat: Double, lng: Double, name: String?, address: String?) -> Unit,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var linkInput by remember { mutableStateOf("") }
-  var latText by remember { mutableStateOf("") }
-  var lngText by remember { mutableStateOf("") }
-  var name by remember { mutableStateOf("") }
-  var address by remember { mutableStateOf("") }
-  var busy by remember { mutableStateOf(false) }
-  var error by remember { mutableStateOf<String?>(null) }
+  var query by remember { mutableStateOf("") }
+  var results by remember { mutableStateOf<List<PlaceSuggestionDto>>(emptyList()) }
+  var searching by remember { mutableStateOf(false) }
 
-  fun fetchGpsLocation() {
+  var selLat by remember { mutableStateOf(26.9124) }
+  var selLng by remember { mutableStateOf(75.7873) }
+  var selName by remember { mutableStateOf("Jaipur") }
+  var selAddress by remember { mutableStateOf("Tap on map or search a place") }
+  var reversing by remember { mutableStateOf(false) }
+
+  var gpsLat by remember { mutableStateOf<Double?>(null) }
+  var gpsLng by remember { mutableStateOf<Double?>(null) }
+  var gpsName by remember { mutableStateOf("Current location") }
+  var gpsAddress by remember { mutableStateOf("") }
+  var gpsAccuracy by remember { mutableIntStateOf(0) }
+  var locating by remember { mutableStateOf(false) }
+  var sending by remember { mutableStateOf(false) }
+  var error by remember { mutableStateOf<String?>(null) }
+  var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+  fun moveWebViewPin(lat: Double, lng: Double, zoom: Int = 16) {
+    webViewRef?.post {
+      webViewRef?.evaluateJavascript("window.movePin && window.movePin($lat, $lng, $zoom);", null)
+    }
+  }
+
+  fun reversePin(lat: Double, lng: Double, presetName: String? = null) {
+    selLat = lat
+    selLng = lng
+    reversing = true
+    scope.launch {
+      try {
+        val rev = onReverseGeocode(lat, lng)
+        selName = presetName?.takeIf { it.isNotBlank() } ?: rev.name
+        selAddress = rev.address.ifBlank { "%.5f, %.5f".format(lat, lng) }
+      } catch (_: Exception) {
+        selName = presetName?.takeIf { it.isNotBlank() } ?: "Selected location"
+        selAddress = "%.5f, %.5f".format(lat, lng)
+      } finally {
+        reversing = false
+      }
+    }
+  }
+
+  fun handleGpsFix(lat: Double, lng: Double, acc: Int, autoSend: Boolean) {
+    locating = false
+    gpsLat = lat
+    gpsLng = lng
+    gpsAccuracy = acc
+    selLat = lat
+    selLng = lng
+    moveWebViewPin(lat, lng, 16)
+    scope.launch {
+      val rev = runCatching { onReverseGeocode(lat, lng) }.getOrNull()
+      val nm = rev?.name?.takeIf { it.isNotBlank() } ?: "Current location"
+      val addr = rev?.address?.takeIf { it.isNotBlank() } ?: "%.5f, %.5f".format(lat, lng)
+      gpsName = nm
+      gpsAddress = addr
+      selName = nm
+      selAddress = addr
+      if (autoSend && !sending) {
+        sending = true
+        onSend(lat, lng, nm, addr)
+      }
+    }
+  }
+
+  fun fetchGpsLocation(autoSend: Boolean) {
     error = null
     runCatching {
       val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -1234,135 +1366,331 @@ private fun SendLocationDialog(
       val best = providers.mapNotNull { p -> runCatching { lm?.getLastKnownLocation(p) }.getOrNull() }
         .maxByOrNull { it.time }
       if (best != null) {
-        latText = "%.6f".format(best.latitude)
-        lngText = "%.6f".format(best.longitude)
+        handleGpsFix(best.latitude, best.longitude, best.accuracy.toInt(), autoSend)
       } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && lm != null) {
         val provider = if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
-        busy = true
+        locating = true
         lm.getCurrentLocation(provider, null, ContextCompat.getMainExecutor(context)) { loc ->
-          busy = false
           if (loc != null) {
-            latText = "%.6f".format(loc.latitude)
-            lngText = "%.6f".format(loc.longitude)
+            handleGpsFix(loc.latitude, loc.longitude, loc.accuracy.toInt(), autoSend)
           } else {
-            error = "Could not get GPS fix. Turn on GPS or paste a Google Maps link."
+            locating = false
+            error = "Could not get GPS fix. Turn on GPS or search a place."
           }
         }
       } else {
-        error = "Turn on GPS or paste a Google Maps link."
+        error = "Turn on GPS or search/tap on the map."
       }
     }.onFailure {
-      busy = false
+      locating = false
       error = it.message ?: "Could not read GPS location."
     }
   }
 
+  var pendingAutoSend by remember { mutableStateOf(false) }
   val locPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { perms ->
     val ok = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true || perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-    if (ok) fetchGpsLocation() else error = "Location permission denied."
+    if (ok) fetchGpsLocation(pendingAutoSend) else error = "Location permission denied."
   }
 
-  fun requestGps() {
+  fun requestGps(autoSend: Boolean) {
+    pendingAutoSend = autoSend
     val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    if (fine || coarse) fetchGpsLocation()
+    if (fine || coarse) fetchGpsLocation(autoSend)
     else locPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
   }
 
-  val latVal = latText.trim().toDoubleOrNull()
-  val lngVal = lngText.trim().toDoubleOrNull()
-  val validCoords = latVal != null && lngVal != null && latVal in -90.0..90.0 && lngVal in -180.0..180.0
+  // Quietly detect GPS if permission already granted
+  LaunchedEffect(Unit) {
+    val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (fine || coarse) fetchGpsLocation(false)
+  }
 
-  AlertDialog(
+  // Debounced live place search
+  LaunchedEffect(query) {
+    val q = query.trim()
+    if (q.length < 2) {
+      results = emptyList()
+      return@LaunchedEffect
+    }
+    delay(350)
+    searching = true
+    try {
+      if (q.contains("http", ignoreCase = true) || Regex("^-?\\d+\\.\\d+\\s*,\\s*-?\\d+\\.\\d+$").matches(q)) {
+        val resolved = onResolveLink(q)
+        results = emptyList()
+        moveWebViewPin(resolved.latitude, resolved.longitude, 16)
+        reversePin(resolved.latitude, resolved.longitude, resolved.name)
+      } else {
+        results = onSearchPlace(q, selLat, selLng)
+      }
+    } catch (_: Exception) {
+      results = emptyList()
+    } finally {
+      searching = false
+    }
+  }
+
+  Dialog(
     onDismissRequest = onDismiss,
-    title = { Text("Location → $contactName", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-    text = {
-      Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(
-          onClick = { requestGps() },
-          enabled = !busy,
-          modifier = Modifier.fillMaxWidth(),
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      color = Color.White,
+      shape = RoundedCornerShape(16.dp),
+      shadowElevation = 8.dp,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 20.dp),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        // Official WhatsApp dark teal header
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(WaRail)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(6.dp))
-          Text(if (busy) "Getting GPS..." else "Use current GPS location")
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          OutlinedTextField(
-            value = linkInput,
-            onValueChange = { linkInput = it },
-            label = { Text("Google Maps link / lat,lng") },
-            singleLine = true,
+          Text(
+            text = "Send location · $contactName",
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
           )
-          TextButton(
-            enabled = linkInput.isNotBlank() && !busy,
-            onClick = {
-              error = null
-              busy = true
-              scope.launch {
-                try {
-                  val res = onResolveLink(linkInput.trim())
-                  latText = res.latitude.toString()
-                  lngText = res.longitude.toString()
-                  if (!res.name.isNullOrBlank() && name.isBlank()) name = res.name
-                } catch (e: Exception) {
-                  error = e.message ?: "Invalid Maps link"
-                } finally {
-                  busy = false
+          IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+          }
+        }
+
+        // Search place / area / Maps link
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+          OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search place, area, or Maps link…", fontSize = 14.sp) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = WaMuted) },
+            trailingIcon = {
+              if (query.isNotEmpty()) {
+                IconButton(onClick = { query = ""; results = emptyList() }) {
+                  Icon(Icons.Default.Close, contentDescription = "Clear", tint = WaMuted, modifier = Modifier.size(18.dp))
                 }
               }
             },
-          ) { Text("Read") }
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (searching) {
+            Text("Searching places...", fontSize = 11.5.sp, color = WaMuted, modifier = Modifier.padding(top = 4.dp, start = 4.dp))
+          }
+          if (results.isNotEmpty()) {
+            Surface(
+              color = Color.White,
+              shape = RoundedCornerShape(10.dp),
+              shadowElevation = 4.dp,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            ) {
+              Column {
+                results.take(5).forEach { item ->
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable {
+                        results = emptyList()
+                        query = item.name
+                        selLat = item.latitude
+                        selLng = item.longitude
+                        selName = item.name
+                        selAddress = item.address.ifBlank { "%.5f, %.5f".format(item.latitude, item.longitude) }
+                        moveWebViewPin(item.latitude, item.longitude, 16)
+                      }
+                      .padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Icon(Icons.Default.LocationOn, contentDescription = null, tint = WaAccent, modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(item.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      if (item.address.isNotBlank()) {
+                        Text(item.address, fontSize = 11.5.sp, color = WaMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      }
+                    }
+                  }
+                  HorizontalDivider(color = Color(0xFFF2F4F5))
+                }
+              }
+            }
+          }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedTextField(
-            value = latText,
-            onValueChange = { latText = it },
-            label = { Text("Latitude") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
+        // Interactive Leaflet Map
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(250.dp)
+            .padding(horizontal = 12.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFFE4ECE9)),
+        ) {
+          AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+              WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                webViewClient = WebViewClient()
+                addJavascriptInterface(
+                  object {
+                    @JavascriptInterface
+                    fun onPinMoved(lat: Double, lng: Double) {
+                      post {
+                        results = emptyList()
+                        reversePin(lat, lng)
+                      }
+                    }
+                  },
+                  "AndroidMap",
+                )
+                loadDataWithBaseURL("https://inbox.rpatellogistics.com", buildLeafletMapHtml(selLat, selLng), "text/html", "UTF-8", null)
+                webViewRef = this
+              }
+            },
           )
-          OutlinedTextField(
-            value = lngText,
-            onValueChange = { lngText = it },
-            label = { Text("Longitude") },
-            singleLine = true,
-            modifier = Modifier.weight(1f),
-          )
+          Surface(
+            color = Color.White,
+            shape = CircleShape,
+            shadowElevation = 4.dp,
+            modifier = Modifier
+              .align(Alignment.BottomEnd)
+              .padding(10.dp)
+              .size(40.dp)
+              .clickable(enabled = !locating) { requestGps(false) },
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(Icons.Default.MyLocation, contentDescription = "My GPS location", tint = WaAccent, modifier = Modifier.size(20.dp))
+            }
+          }
         }
-        OutlinedTextField(
-          value = name,
-          onValueChange = { name = it },
-          label = { Text("Place name (optional)") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = address,
-          onValueChange = { address = it },
-          label = { Text("Address (optional)") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+
         if (!error.isNullOrBlank()) {
-          Text(error!!, fontSize = 12.sp, color = Color(0xFFC0392B))
+          Text(error!!, fontSize = 12.sp, color = Color(0xFFC0392B), modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+        }
+
+        // WhatsApp-style action rows
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Surface(
+            color = Color.White,
+            shape = RoundedCornerShape(12.dp),
+            shadowElevation = 1.dp,
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable(enabled = !sending && !locating) {
+                val gl = gpsLat
+                val gn = gpsLng
+                if (gl != null && gn != null) {
+                  sending = true
+                  onSend(gl, gn, gpsName, gpsAddress.ifBlank { null })
+                } else {
+                  requestGps(true)
+                }
+              },
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Box(
+                modifier = Modifier.size(38.dp).background(WaAccentBright, CircleShape),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(Icons.Default.MyLocation, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Send your current location", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF111B21))
+                Text(
+                  text = when {
+                    locating -> "Detecting GPS..."
+                    gpsLat != null -> "Accurate to ${gpsAccuracy.coerceAtLeast(5)} m · $gpsName"
+                    else -> "Tap to detect & send live GPS"
+                  },
+                  fontSize = 12.sp,
+                  color = WaMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send current", tint = WaAccent, modifier = Modifier.size(18.dp))
+            }
+          }
+
+          Surface(
+            color = Color(0xFFF2FBF8),
+            shape = RoundedCornerShape(12.dp),
+            shadowElevation = 1.dp,
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable(enabled = !sending) {
+                sending = true
+                onSend(selLat, selLng, selName.takeIf { it.isNotBlank() }, selAddress.takeIf { it.isNotBlank() })
+              },
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Box(
+                modifier = Modifier.size(38.dp).background(Color(0xFFEA4335), CircleShape),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = if (reversing) "Finding address..." else selName.ifBlank { "Send this location" },
+                  fontSize = 14.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  color = Color(0xFF111B21),
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = selAddress,
+                  fontSize = 12.sp,
+                  color = WaMuted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Button(
+                onClick = {
+                  sending = true
+                  onSend(selLat, selLng, selName.takeIf { it.isNotBlank() }, selAddress.takeIf { it.isNotBlank() })
+                },
+                enabled = !sending,
+                colors = ButtonDefaults.buttonColors(containerColor = WaAccent),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+              ) { Text(if (sending) "..." else "Send", fontSize = 13.sp) }
+            }
+          }
         }
       }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          if (validCoords) onSend(latVal!!, lngVal!!, name.trim().ifBlank { null }, address.trim().ifBlank { null })
-        },
-        enabled = validCoords && !busy,
-        colors = ButtonDefaults.buttonColors(containerColor = WaAccent),
-      ) { Text("Send") }
-    },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-  )
+    }
+  }
 }
 
 private fun quotedPreviewText(type: String, body: String?, fileName: String?): String = when (type) {

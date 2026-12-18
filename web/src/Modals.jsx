@@ -1,5 +1,7 @@
-import { useState } from 'react'
-import { IconLocate, IconPin, IconRefresh, IconX } from './icons.jsx'
+import { useEffect, useRef, useState } from 'react'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
+import { IconLocate, IconPin, IconRefresh, IconSearch, IconSend, IconX } from './icons.jsx'
 
 function Modal({ title, onClose, children }) {
   return (
@@ -86,148 +88,365 @@ export function NewChatModal({ onClose, onStart }) {
   )
 }
 
-export function LocationModal({ contactName, onClose, onResolve, onSend }) {
-  const [mapInput, setMapInput] = useState('')
-  const [latitude, setLatitude] = useState('')
-  const [longitude, setLongitude] = useState('')
-  const [name, setName] = useState('')
-  const [address, setAddress] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [resolving, setResolving] = useState(false)
+const DEFAULT_COORDS = { lat: 26.9124, lng: 75.7873 } // Jaipur default before GPS/search
+
+const PIN_ICON = L.divIcon({
+  className: 'wa-map-pin-icon',
+  html: `<svg width="36" height="44" viewBox="0 0 36 44" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="18" cy="40" rx="7" ry="3" fill="rgba(0,0,0,0.22)"/>
+    <path d="M18 2C9.716 2 3 8.716 3 17C3 27.5 18 40 18 40C18 40 33 27.5 33 17C33 8.716 26.284 2 18 2Z" fill="#EA4335" stroke="#FFFFFF" stroke-width="2.5"/>
+    <circle cx="18" cy="16.5" r="5.5" fill="#FFFFFF"/>
+  </svg>`,
+  iconSize: [36, 44],
+  iconAnchor: [18, 40],
+})
+
+export function LocationModal({ contactName, onClose, onResolve, onSearch, onReverse, onSend }) {
+  const mapElRef = useRef(null)
+  const mapRef = useRef(null)
+  const markerRef = useRef(null)
+  const reverseSeqRef = useRef(0)
+
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState([])
+  const [searching, setSearching] = useState(false)
+  const [selected, setSelected] = useState({
+    lat: DEFAULT_COORDS.lat,
+    lng: DEFAULT_COORDS.lng,
+    name: 'Jaipur',
+    address: 'Tap on map or search a place',
+  })
+  const [gps, setGps] = useState(null) // { lat, lng, accuracy, name, address }
   const [locating, setLocating] = useState(false)
+  const [reversing, setReversing] = useState(false)
+  const [sending, setSending] = useState(false)
   const [err, setErr] = useState('')
 
-  const latNum = Number(latitude)
-  const lngNum = Number(longitude)
-  const hasCoords = latitude !== '' && longitude !== '' && Number.isFinite(latNum) && Number.isFinite(lngNum) && Math.abs(latNum) <= 90 && Math.abs(lngNum) <= 180
+  const reversePin = async (lat, lng, presetName) => {
+    const seq = ++reverseSeqRef.current
+    setReversing(true)
+    try {
+      const r = await onReverse?.(lat, lng)
+      if (seq !== reverseSeqRef.current) return
+      if (r?.data) {
+        setSelected({
+          lat,
+          lng,
+          name: presetName || r.data.name || 'Selected location',
+          address: r.data.address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        })
+      }
+    } catch {
+      if (seq !== reverseSeqRef.current) return
+      setSelected((cur) => ({
+        ...cur,
+        lat,
+        lng,
+        name: presetName || cur.name || 'Dropped pin',
+        address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+      }))
+    } finally {
+      if (seq === reverseSeqRef.current) setReversing(false)
+    }
+  }
 
-  const useMyLocation = () => {
+  const moveMapTo = (lat, lng, zoom = 16, skipReverse = false, preset = null) => {
+    const map = mapRef.current
+    const marker = markerRef.current
+    if (marker) marker.setLatLng([lat, lng])
+    if (map) map.setView([lat, lng], zoom, { animate: true })
+    if (preset) {
+      setSelected({ lat, lng, name: preset.name, address: preset.address })
+    } else {
+      setSelected((cur) => ({ ...cur, lat, lng }))
+    }
+    if (!skipReverse) reversePin(lat, lng, preset?.name)
+  }
+
+  // Initialize interactive Leaflet map once
+  useEffect(() => {
+    if (!mapElRef.current || mapRef.current) return
+    const map = L.map(mapElRef.current, {
+      center: [DEFAULT_COORDS.lat, DEFAULT_COORDS.lng],
+      zoom: 13,
+      zoomControl: true,
+    })
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd',
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap &copy; CARTO',
+    }).addTo(map)
+
+    const marker = L.marker([DEFAULT_COORDS.lat, DEFAULT_COORDS.lng], {
+      draggable: true,
+      icon: PIN_ICON,
+    }).addTo(map)
+
+    marker.on('dragend', () => {
+      const pos = marker.getLatLng()
+      setErr('')
+      setResults([])
+      setSelected((cur) => ({ ...cur, lat: pos.lat, lng: pos.lng }))
+      reversePin(pos.lat, pos.lng)
+    })
+
+    map.on('click', (e) => {
+      const { lat, lng } = e.latlng
+      setErr('')
+      setResults([])
+      marker.setLatLng([lat, lng])
+      setSelected((cur) => ({ ...cur, lat, lng }))
+      reversePin(lat, lng)
+    })
+
+    mapRef.current = map
+    markerRef.current = marker
+    setTimeout(() => map.invalidateSize(), 120)
+
+    // Try auto-locating current GPS quietly on open (just like WhatsApp)
+    if (navigator.geolocation) {
+      setLocating(true)
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = pos.coords.latitude
+          const lng = pos.coords.longitude
+          const accuracy = Math.round(pos.coords.accuracy || 0)
+          setLocating(false)
+          moveMapTo(lat, lng, 16, true)
+          let rev = null
+          try { rev = (await onReverse?.(lat, lng))?.data } catch {}
+          const info = {
+            lat,
+            lng,
+            accuracy,
+            name: rev?.name || 'Current location',
+            address: rev?.address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+          }
+          setGps(info)
+          setSelected({ lat, lng, name: info.name, address: info.address })
+        },
+        () => {
+          setLocating(false)
+        },
+        { enableHighAccuracy: true, timeout: 8000 },
+      )
+    }
+
+    return () => {
+      map.remove()
+      mapRef.current = null
+      markerRef.current = null
+    }
+  }, [])
+
+  // Debounced live place search
+  useEffect(() => {
+    const q = query.trim()
+    if (q.length < 2) {
+      setResults([])
+      return
+    }
+    if (/https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps/i.test(q)) {
+      return
+    }
+    let cancelled = false
+    const t = setTimeout(async () => {
+      setSearching(true)
+      try {
+        const r = await onSearch?.(q, selected.lat, selected.lng)
+        if (!cancelled) setResults(r?.data || [])
+      } catch {
+        if (!cancelled) setResults([])
+      } finally {
+        if (!cancelled) setSearching(false)
+      }
+    }, 350)
+    return () => { cancelled = true; clearTimeout(t) }
+  }, [query])
+
+  const handleLinkOrSearchEnter = async (rawText) => {
+    const val = (rawText ?? query).trim()
+    if (!val) return
+    setErr('')
+    if (/https?:\/\/|^-?\d+\.\d+\s*,\s*-?\d+\.\d+$/i.test(val)) {
+      setSearching(true)
+      try {
+        const r = await onResolve?.(val)
+        if (r?.data) {
+          setResults([])
+          moveMapTo(r.data.latitude, r.data.longitude, 16, false, r.data.name ? { name: r.data.name, address: '' } : null)
+        }
+      } catch (e) {
+        setErr(e.message || 'Could not read that Maps link.')
+      } finally {
+        setSearching(false)
+      }
+      return
+    }
+    if (results.length > 0) {
+      const first = results[0]
+      setResults([])
+      setQuery(first.name)
+      moveMapTo(first.latitude, first.longitude, 16, true, { name: first.name, address: first.address })
+    }
+  }
+
+  const locateMe = (autoSend = false) => {
     setErr('')
     if (!navigator.geolocation) {
-      setErr('Geolocation is not supported in this browser.')
+      setErr('Location is not supported in this browser. Search a place or tap on the map.')
       return
     }
     setLocating(true)
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLatitude(pos.coords.latitude.toFixed(6))
-        setLongitude(pos.coords.longitude.toFixed(6))
+      async (pos) => {
+        const lat = pos.coords.latitude
+        const lng = pos.coords.longitude
+        const accuracy = Math.round(pos.coords.accuracy || 0)
         setLocating(false)
+        moveMapTo(lat, lng, 16, true)
+        let rev = null
+        try { rev = (await onReverse?.(lat, lng))?.data } catch {}
+        const info = {
+          lat,
+          lng,
+          accuracy,
+          name: rev?.name || 'Current location',
+          address: rev?.address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        }
+        setGps(info)
+        setSelected({ lat, lng, name: info.name, address: info.address })
+        if (autoSend) sendLoc(info)
       },
       (e) => {
-        setErr(e.message || 'Could not get current location. Allow location permission or paste a Google Maps link.')
         setLocating(false)
+        setErr(e.message || 'Allow location permission in browser, or search/click on the map.')
       },
-      { enableHighAccuracy: true, timeout: 12000 },
+      { enableHighAccuracy: true, timeout: 10000 },
     )
   }
 
-  const extractLink = async (rawVal) => {
-    const val = (rawVal ?? mapInput).trim()
-    if (!val) return
-    setErr('')
-    setResolving(true)
-    try {
-      const r = await onResolve(val)
-      if (r?.data) {
-        setLatitude(String(r.data.latitude))
-        setLongitude(String(r.data.longitude))
-        if (r.data.name && !name) setName(r.data.name)
-      }
-    } catch (e) {
-      setErr(e.message || 'Could not read coordinates from link.')
-    } finally {
-      setResolving(false)
-    }
-  }
-
-  const submit = async (e) => {
-    e.preventDefault()
-    if (!hasCoords || busy) return
-    setBusy(true)
+  const sendLoc = async (loc) => {
+    if (sending || !loc) return
+    setSending(true)
     setErr('')
     try {
       const ok = await onSend({
-        latitude: latNum,
-        longitude: lngNum,
-        name: name.trim() || undefined,
-        address: address.trim() || undefined,
+        latitude: loc.lat,
+        longitude: loc.lng,
+        name: loc.name || undefined,
+        address: loc.address || undefined,
       })
       if (ok) onClose()
     } finally {
-      setBusy(false)
+      setSending(false)
     }
   }
 
   return (
     <Modal title={`Send location to ${contactName}`} onClose={onClose}>
-      <form className="stack" onSubmit={submit}>
-        <div className="loc-actions-row">
-          <button type="button" className="btn-soft" disabled={locating} onClick={useMyLocation} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <IconLocate size={16} /> {locating ? 'Getting GPS…' : 'Use my current location'}
-          </button>
-        </div>
-
-        <label className="field">
-          <span>Paste Google Maps link or coordinates</span>
-          <div className="note-form">
+      <div className="wa-loc-picker">
+        <div className="wa-loc-search-wrap">
+          <div className="search wa-loc-search">
+            <IconSearch size={18} />
             <input
-              value={mapInput}
-              onChange={(e) => setMapInput(e.target.value)}
+              aria-label="Search location"
+              placeholder="Search place, area, landmark, or paste Google Maps link…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
               onPaste={(e) => {
                 const pasted = e.clipboardData?.getData('text') || ''
-                if (/maps|goo\.gl|^-?\d+\.\d+\s*,\s*-?\d+\.\d+$/i.test(pasted.trim())) {
-                  setTimeout(() => extractLink(pasted), 50)
+                if (/https?:\/\/|^-?\d+\.\d+\s*,\s*-?\d+\.\d+$/i.test(pasted.trim())) {
+                  setTimeout(() => handleLinkOrSearchEnter(pasted), 30)
                 }
               }}
-              placeholder="https://maps.app.goo.gl/... or 26.9124, 75.7873"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  handleLinkOrSearchEnter()
+                }
+              }}
             />
-            <button type="button" className="btn-soft" disabled={resolving || !mapInput.trim()} onClick={() => extractLink()}>
-              {resolving ? 'Reading…' : 'Extract'}
-            </button>
+            {query && (
+              <button type="button" className="icon-btn" style={{ width: 28, height: 28 }} onClick={() => { setQuery(''); setResults([]) }}>
+                <IconX size={15} />
+              </button>
+            )}
           </div>
-        </label>
-
-        <div className="loc-coords-grid">
-          <label className="field">
-            <span>Latitude</span>
-            <input value={latitude} onChange={(e) => setLatitude(e.target.value)} placeholder="26.912400" required />
-          </label>
-          <label className="field">
-            <span>Longitude</span>
-            <input value={longitude} onChange={(e) => setLongitude(e.target.value)} placeholder="75.787300" required />
-          </label>
+          {searching && <div className="wa-loc-hint">Searching places…</div>}
+          {results.length > 0 && (
+            <div className="wa-loc-results">
+              {results.map((item, idx) => (
+                <button
+                  key={`${item.latitude}-${item.longitude}-${idx}`}
+                  type="button"
+                  className="wa-loc-result-item"
+                  onClick={() => {
+                    setResults([])
+                    setQuery(item.name)
+                    moveMapTo(item.latitude, item.longitude, 16, true, { name: item.name, address: item.address })
+                  }}
+                >
+                  <span className="wa-loc-result-icon"><IconPin size={16} /></span>
+                  <span className="wa-loc-result-text">
+                    <strong>{item.name}</strong>
+                    <small>{item.address}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        <label className="field">
-          <span>Place name (optional)</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Patel Logistics Office" />
-        </label>
-
-        <label className="field">
-          <span>Address (optional)</span>
-          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Street, landmark, city" />
-        </label>
-
-        {hasCoords && (
-          <div className="loc-preview">
-            <iframe
-              title="Location preview"
-              className="loc-modal-map"
-              src={`https://www.openstreetmap.org/export/embed.html?bbox=${lngNum - 0.008},${latNum - 0.006},${lngNum + 0.008},${latNum + 0.006}&layer=mapnik&marker=${latNum},${lngNum}`}
-            />
-            <a href={`https://maps.google.com/?q=${latNum},${lngNum}`} target="_blank" rel="noreferrer" className="link-btn small">
-              <IconPin size={14} /> Preview on Google Maps ({latNum.toFixed(5)}, {lngNum.toFixed(5)})
-            </a>
-          </div>
-        )}
+        <div className="wa-map-box">
+          <div ref={mapElRef} className="wa-leaflet-map" />
+          <button
+            type="button"
+            className="wa-map-gps-btn"
+            title="My current location"
+            aria-label="My current location"
+            disabled={locating}
+            onClick={() => locateMe(false)}
+          >
+            <IconLocate size={20} />
+          </button>
+          <div className="wa-map-tip">Tap anywhere or drag the pin to adjust</div>
+        </div>
 
         {err && <div className="form-error">{err}</div>}
 
-        <button className="btn-primary" disabled={!hasCoords || busy}>
-          {busy ? 'Sending location…' : 'Send location'}
-        </button>
-      </form>
+        <div className="wa-loc-actions">
+          <button
+            type="button"
+            className="wa-loc-action-row"
+            disabled={sending || locating}
+            onClick={() => (gps ? sendLoc(gps) : locateMe(true))}
+          >
+            <span className="wa-loc-circle current"><IconLocate size={20} /></span>
+            <span className="wa-loc-action-body">
+              <strong>Send your current location</strong>
+              <small>
+                {locating ? 'Detecting GPS…' : gps ? `Accurate to ${gps.accuracy || 15} m · ${gps.name}` : 'Use device GPS and send immediately'}
+              </small>
+            </span>
+            <span className="wa-loc-send-chip"><IconSend size={15} /></span>
+          </button>
+
+          <button
+            type="button"
+            className="wa-loc-action-row primary"
+            disabled={sending}
+            onClick={() => sendLoc(selected)}
+          >
+            <span className="wa-loc-circle pin"><IconPin size={20} /></span>
+            <span className="wa-loc-action-body">
+              <strong>{reversing ? 'Finding address…' : selected.name || 'Send this location'}</strong>
+              <small>{selected.address}</small>
+            </span>
+            <span className="btn-primary wa-loc-send-btn">{sending ? 'Sending…' : 'Send'}</span>
+          </button>
+        </div>
+      </div>
     </Modal>
   )
 }

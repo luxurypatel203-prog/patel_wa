@@ -180,6 +180,25 @@ object ApiClient {
       ResolveLocationResponse::class.java,
     ).data
 
+  suspend fun searchLocation(query: String, lat: Double? = null, lng: Double? = null): List<PlaceSuggestionDto> {
+    val b = apiUrl("/location/search").toHttpUrlOrNull()!!.newBuilder()
+      .addQueryParameter("q", query)
+    if (lat != null && lng != null) {
+      b.addQueryParameter("lat", lat.toString())
+      b.addQueryParameter("lng", lng.toString())
+    }
+    val req = Request.Builder().url(b.build()).header("Accept", "application/json")
+      .apply { Prefs.token?.let { header("Authorization", "Bearer $it") } }
+      .get().build()
+    return execute(req, LocationSearchResponse::class.java).data
+  }
+
+  suspend fun reverseLocation(lat: Double, lng: Double): PlaceSuggestionDto =
+    execute(
+      authRequest("/location/reverse?lat=$lat&lng=$lng").get().build(),
+      ReverseLocationResponse::class.java,
+    ).data
+
   suspend fun updateContact(contactId: Long, patch: Map<String, Any?>): ContactDto =
     execute(authRequest("/contacts/$contactId").patch(jsonBody(patch)).build(), SingleContactResponse::class.java).data
 

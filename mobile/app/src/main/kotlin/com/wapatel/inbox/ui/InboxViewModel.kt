@@ -12,6 +12,7 @@ import com.wapatel.inbox.data.ActiveCallDto
 import com.wapatel.inbox.data.ApiClient
 import com.wapatel.inbox.data.ConversationDto
 import com.wapatel.inbox.data.MessageDto
+import com.wapatel.inbox.data.PlaceSuggestionDto
 import com.wapatel.inbox.data.Prefs
 import com.wapatel.inbox.data.QuickReplyDto
 import com.wapatel.inbox.data.RealtimeClient
@@ -412,6 +413,12 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   suspend fun resolveLocation(input: String): ResolvedLocationDto = ApiClient.resolveLocation(input)
+
+  suspend fun searchLocation(query: String, lat: Double? = null, lng: Double? = null): List<PlaceSuggestionDto> =
+    ApiClient.searchLocation(query, lat, lng)
+
+  suspend fun reverseLocation(lat: Double, lng: Double): PlaceSuggestionDto =
+    ApiClient.reverseLocation(lat, lng)
 
   fun sendTemplate(convId: Long, templateId: Long, params: List<String>, onDone: () -> Unit = {}) {
     viewModelScope.launch {

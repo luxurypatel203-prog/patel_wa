@@ -191,6 +191,8 @@ class MainActivity : ComponentActivity() {
                     vm.sendLocation(activeConv.id, lat, lng, name, addr, replyWa, done)
                   },
                   onResolveLocation = { vm.resolveLocation(it) },
+                  onSearchLocation = { q, lat, lng -> vm.searchLocation(q, lat, lng) },
+                  onReverseLocation = { lat, lng -> vm.reverseLocation(lat, lng) },
                   onRunWithMic = { runWithMic(it) },
                   onShowToast = { vm.showToast(it) },
                   onSendTemplate = { tplId, params, done -> vm.sendTemplate(activeConv.id, tplId, params, done) },

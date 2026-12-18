@@ -111,6 +111,21 @@ data class ResolveLocationResponse(
   val data: ResolvedLocationDto,
 )
 
+data class PlaceSuggestionDto(
+  val name: String,
+  val address: String = "",
+  val latitude: Double,
+  val longitude: Double,
+)
+
+data class LocationSearchResponse(
+  val data: List<PlaceSuggestionDto> = emptyList(),
+)
+
+data class ReverseLocationResponse(
+  val data: PlaceSuggestionDto,
+)
+
 data class MessageDto(
   val id: Long,
   @SerializedName("conversation_id") val conversationId: Long,

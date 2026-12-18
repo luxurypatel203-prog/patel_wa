@@ -250,7 +250,46 @@ export async function startOutgoingCall(conv, userId, sdpOffer) {
   const contact = await one('SELECT * FROM contacts WHERE id = ?', conv.contact_id)
   if (!contact) throw new UserError('Contact not found.', 404)
 
-  const callId = await wa.initiateCall(contact.wa_id, sdpOffer)
+  let callId
+  try {
+    callId = await wa.initiateCall(contact.wa_id, sdpOffer)
+  } catch (e) {
+    const msg = String(e.message || '')
+    const needsPerm = /\(138006\)|permission/i.test(msg)
+    if (needsPerm) {
+      if (isWindowOpen(conv)) {
+        const recentPerm = await one(
+          `SELECT id FROM messages
+           WHERE conversation_id = ? AND direction = 'out' AND type = 'call_permission'
+             AND created_at > ?
+           ORDER BY id DESC LIMIT 1`,
+          conv.id,
+          new Date(Date.now() - 86400000).toISOString(),
+        )
+        if (!recentPerm) {
+          try {
+            await requestCallPermission(conv, userId)
+            throw new UserError(
+              'Meta requires customer call permission once before outgoing calls. Permission request has been sent automatically — once the customer taps Allow, Call will connect directly.',
+              422,
+            )
+          } catch (permErr) {
+            if (permErr instanceof UserError) throw permErr
+          }
+        } else {
+          throw new UserError(
+            'Call permission request was already sent to this customer. Once they tap Allow on WhatsApp (or call you once), Call will connect directly.',
+            422,
+          )
+        }
+      }
+      throw new UserError(
+        'Meta requires customer call permission before outgoing calls. Send a template or wait for the customer to message/call first.',
+        422,
+      )
+    }
+    throw e
+  }
   const contactJson = await contactResource(contact)
   const messageId = await createCallLog({
     convId: conv.id,
