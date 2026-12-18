@@ -118,8 +118,15 @@ async function applyStatus(s) {
   if (!m) return
   if (s.status === 'failed') {
     const err = s.errors?.[0] || {}
-    await run('UPDATE messages SET status = ?, error = ? WHERE id = ?', 'failed',
-      [err.title || 'Failed', err.error_data?.details || err.message].filter(Boolean).join('. '), m.id)
+    const errText = [err.title || 'Failed', err.error_data?.details || err.message].filter(Boolean).join('. ')
+    if (m.direction === 'out' && m.type === 'audio' && (err.code === 131053 || /mediaEngineStatus/i.test(errText))) {
+      const retried = await retryAudioAsMp3(m).catch((e) => {
+        console.error('[audio-fallback]', e.message)
+        return false
+      })
+      if (retried) return
+    }
+    await run('UPDATE messages SET status = ?, error = ? WHERE id = ?', 'failed', errText, m.id)
   } else if (s.status in RANK && RANK[s.status] > (RANK[m.status] ?? -1)) {
     await run('UPDATE messages SET status = ? WHERE id = ?', s.status, m.id)
   } else return
@@ -200,9 +207,82 @@ async function convertToVoiceOgg(srcPath, destPath) {
   if (!ffmpegPath) throw new Error('ffmpeg binary not available')
   await execFileAsync(
     ffmpegPath,
-    ['-y', '-i', srcPath, '-vn', '-c:a', 'libopus', '-b:a', '32k', '-ac', '1', '-ar', '48000', '-vbr', 'on', '-application', 'voip', destPath],
+    [
+      '-y',
+      '-i', srcPath,
+      '-vn',
+      '-map_metadata', '-1',
+      '-map_chapters', '-1',
+      '-fflags', '+bitexact',
+      '-af', 'aresample=48000:async=1:first_pts=0,asetpts=N/SR/TB',
+      '-c:a', 'libopus',
+      '-b:a', '32k',
+      '-ac', '1',
+      '-ar', '48000',
+      '-vbr', 'on',
+      '-application', 'voip',
+      '-avoid_negative_ts', 'make_zero',
+      '-f', 'ogg',
+      destPath,
+    ],
     { timeout: 60000 },
   )
+}
+
+async function convertToMp3(srcPath, destPath) {
+  if (!ffmpegPath) throw new Error('ffmpeg binary not available')
+  await execFileAsync(
+    ffmpegPath,
+    [
+      '-y',
+      '-i', srcPath,
+      '-vn',
+      '-map_metadata', '-1',
+      '-map_chapters', '-1',
+      '-c:a', 'libmp3lame',
+      '-b:a', '64k',
+      '-ac', '1',
+      '-ar', '44100',
+      '-f', 'mp3',
+      destPath,
+    ],
+    { timeout: 60000 },
+  )
+}
+
+async function retryAudioAsMp3(m) {
+  let payload = {}
+  try { payload = m.payload ? JSON.parse(m.payload) : {} } catch { payload = {} }
+  if (payload.fallback_mp3) return false
+
+  const srcRel = m.media_path ? m.media_path.replace(/\\/g, '/') : null
+  const srcFile = srcRel ? path.resolve(config.storageDir, srcRel) : null
+  if (!srcFile || !fs.existsSync(srcFile)) return false
+
+  const conv = await one('SELECT * FROM conversations WHERE id = ?', m.conversation_id)
+  if (!conv) return false
+
+  payload.fallback_mp3 = true
+  await run('UPDATE messages SET payload = ? WHERE id = ?', JSON.stringify(payload), m.id)
+
+  const mp3Rel = newStoragePath('voice-note.mp3', 'audio/mpeg')
+  const mp3Dest = path.join(config.storageDir, mp3Rel)
+  await convertToMp3(srcFile, mp3Dest)
+  const size = fs.statSync(mp3Dest).size
+  const mediaId = await wa.uploadMedia(mp3Dest, 'audio/mpeg', 'voice-note.mp3')
+  const wamid = await wa.sendMedia(await waIdOf(conv), 'audio', mediaId, null, 'voice-note.mp3', {
+    replyTo: m.reply_to_wa_id || null,
+    voice: false,
+  })
+  await run(
+    `UPDATE messages
+     SET wa_message_id = ?, media_id = ?, media_path = ?, media_mime = 'audio/mpeg',
+         file_name = 'voice-note.mp3', file_size = ?, status = 'sent', error = NULL
+     WHERE id = ?`,
+    wamid, mediaId, mp3Rel, size, m.id,
+  )
+  await emitMessage(m.id)
+  return true
 }
 
 function moveTempFile(src, dest) {
