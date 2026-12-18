@@ -67,13 +67,39 @@ export async function conversationResource(conv, withNotes = false, prefetched =
   }
 }
 
-export async function messageResource(m, prefetchedUser = undefined) {
+function formatQuotedMessage(q) {
+  if (!q) return null
+  return {
+    id: q.id,
+    wa_message_id: q.wa_message_id || null,
+    direction: q.direction,
+    type: q.type,
+    body: q.body,
+    file_name: q.file_name || null,
+    media_url: (q.media_path || q.media_id) ? signMedia(q.id) : null,
+    sender: q.direction === 'out' ? (q.user_name || 'You') : null,
+  }
+}
+
+export async function messageResource(m, prefetchedUser = undefined, prefetchedReply = undefined) {
   const user = prefetchedUser !== undefined
     ? prefetchedUser
     : (m.user_id ? await one('SELECT id, name FROM users WHERE id = ?', m.user_id) : null)
   let payload = null
   if (m.payload) {
     try { payload = JSON.parse(m.payload) } catch { payload = null }
+  }
+  let replyTo = null
+  if (prefetchedReply !== undefined) {
+    replyTo = formatQuotedMessage(prefetchedReply)
+  } else if (m.reply_to_wa_id) {
+    const q = await one(
+      `SELECT m.id, m.wa_message_id, m.direction, m.type, m.body, m.file_name, m.media_path, m.media_id, u.name AS user_name
+       FROM messages m LEFT JOIN users u ON u.id = m.user_id
+       WHERE m.wa_message_id = ? LIMIT 1`,
+      m.reply_to_wa_id,
+    )
+    replyTo = formatQuotedMessage(q)
   }
   const hasMedia = !!(m.media_path || m.media_id)
   return {
@@ -86,9 +112,11 @@ export async function messageResource(m, prefetchedUser = undefined) {
     error: m.error,
     wa_message_id: m.wa_message_id,
     reply_to_wa_id: m.reply_to_wa_id,
+    reply_to: replyTo,
     media_url: hasMedia ? signMedia(m.id) : null,
     media_pending: false,
     media_mime: m.media_mime,
+    voice: m.type === 'audio' && !!(payload?.voice || payload?.audio?.voice),
     file_name: m.file_name,
     file_size: m.file_size,
     location: m.type === 'location' ? payload?.location ?? null : null,

@@ -1,10 +1,20 @@
 package com.wapatel.inbox.ui
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,18 +48,25 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PermPhoneMsg
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Topic
 import androidx.compose.material3.AlertDialog
@@ -62,6 +79,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,11 +87,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,6 +117,8 @@ import coil.compose.AsyncImage
 import com.wapatel.inbox.data.ConversationDto
 import com.wapatel.inbox.data.MessageDto
 import com.wapatel.inbox.data.QuickReplyDto
+import com.wapatel.inbox.data.QuotedMessageDto
+import com.wapatel.inbox.data.ResolvedLocationDto
 import com.wapatel.inbox.data.TemplateDto
 import com.wapatel.inbox.data.UserDto
 import com.wapatel.inbox.ui.theme.WaAccent
@@ -107,6 +130,9 @@ import com.wapatel.inbox.ui.theme.WaNoteText
 import com.wapatel.inbox.ui.theme.WaOutBubble
 import com.wapatel.inbox.ui.theme.WaRail
 import com.wapatel.inbox.ui.theme.WaWallpaper
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -130,9 +156,14 @@ fun ChatDetailScreen(
   onClearInitialTemplate: () -> Unit,
   onBack: () -> Unit,
   onLoadOlder: () -> Unit,
-  onSendText: (String) -> Unit,
+  onSendText: (String, String?) -> Unit,
   onSendNote: (String) -> Unit,
-  onSendFiles: (List<Uri>, String?) -> Unit,
+  onSendFiles: (List<Uri>, String?, String?) -> Unit,
+  onSendVoice: (File, String, String?) -> Unit,
+  onSendLocation: (Double, Double, String?, String?, String?, () -> Unit) -> Unit,
+  onResolveLocation: suspend (String) -> ResolvedLocationDto,
+  onRunWithMic: (() -> Unit) -> Unit,
+  onShowToast: (String) -> Unit,
   onSendTemplate: (Long, List<String>, () -> Unit) -> Unit,
   onSyncTemplates: () -> Unit,
   onAssign: (Long?) -> Unit,
@@ -143,13 +174,108 @@ fun ChatDetailScreen(
   onAddContactNote: (String) -> Unit,
 ) {
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   val listState = rememberLazyListState()
   var text by remember(conversation.id) { mutableStateOf("") }
   var noteMode by remember(conversation.id) { mutableStateOf(false) }
+  var replyTo by remember(conversation.id) { mutableStateOf<MessageDto?>(null) }
+  var showLocationDialog by remember { mutableStateOf(false) }
   var showMenu by remember { mutableStateOf(false) }
   var showAssignDialog by remember { mutableStateOf(false) }
   var showContactSheet by remember { mutableStateOf(false) }
   var showTemplateDialog by remember { mutableStateOf(openTemplateInitially) }
+
+  // Voice note recorder state
+  var isRecording by remember(conversation.id) { mutableStateOf(false) }
+  var recSeconds by remember(conversation.id) { mutableIntStateOf(0) }
+  var activeRecorder by remember(conversation.id) { mutableStateOf<MediaRecorder?>(null) }
+  var activeRecFile by remember(conversation.id) { mutableStateOf<File?>(null) }
+  var activeRecMime by remember(conversation.id) { mutableStateOf("audio/ogg") }
+
+  LaunchedEffect(isRecording) {
+    if (!isRecording) return@LaunchedEffect
+    recSeconds = 0
+    while (isRecording) {
+      delay(1000)
+      recSeconds++
+    }
+  }
+
+  fun cancelVoiceRecording() {
+    runCatching { activeRecorder?.stop() }
+    runCatching { activeRecorder?.release() }
+    activeRecorder = null
+    runCatching { activeRecFile?.delete() }
+    activeRecFile = null
+    isRecording = false
+    recSeconds = 0
+  }
+
+  fun startVoiceRecording() {
+    if (isRecording) return
+    runCatching {
+      val useOgg = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+      val ext = if (useOgg) "ogg" else "m4a"
+      val mime = if (useOgg) "audio/ogg" else "audio/mp4"
+      val outFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.$ext")
+      val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        MediaRecorder(context)
+      } else {
+        @Suppress("DEPRECATION")
+        MediaRecorder()
+      }
+      recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+      if (useOgg) {
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+      } else {
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+      }
+      recorder.setAudioChannels(1)
+      recorder.setAudioSamplingRate(48000)
+      recorder.setAudioEncodingBitRate(32000)
+      recorder.setOutputFile(outFile.absolutePath)
+      recorder.prepare()
+      recorder.start()
+      activeRecorder = recorder
+      activeRecFile = outFile
+      activeRecMime = mime
+      isRecording = true
+    }.onFailure { e ->
+      cancelVoiceRecording()
+      onShowToast(e.message ?: "Could not start voice recording")
+    }
+  }
+
+  fun sendVoiceRecording() {
+    val recorder = activeRecorder
+    val file = activeRecFile
+    val mime = activeRecMime
+    val replyWa = replyTo?.waMessageId
+    activeRecorder = null
+    activeRecFile = null
+    isRecording = false
+    recSeconds = 0
+    if (recorder == null || file == null) return
+    val stoppedOk = runCatching { recorder.stop() }.isSuccess
+    runCatching { recorder.release() }
+    if (!stoppedOk || !file.exists() || file.length() < 256L) {
+      runCatching { file.delete() }
+      onShowToast("Hold/record a bit longer to send a voice note.")
+      return
+    }
+    replyTo = null
+    onSendVoice(file, mime, replyWa)
+  }
+
+  DisposableEffect(conversation.id) {
+    onDispose {
+      runCatching { activeRecorder?.stop() }
+      runCatching { activeRecorder?.release() }
+      runCatching { activeRecFile?.delete() }
+    }
+  }
 
   LaunchedEffect(openTemplateInitially) {
     if (openTemplateInitially) {
@@ -190,15 +316,17 @@ fun ChatDetailScreen(
 
   val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
     if (uris.isNotEmpty()) {
-      onSendFiles(uris, text.takeIf { it.isNotBlank() })
+      onSendFiles(uris, text.takeIf { it.isNotBlank() }, replyTo?.waMessageId)
       text = ""
+      replyTo = null
     }
   }
 
   val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
     if (uris.isNotEmpty()) {
-      onSendFiles(uris, text.takeIf { it.isNotBlank() })
+      onSendFiles(uris, text.takeIf { it.isNotBlank() }, replyTo?.waMessageId)
       text = ""
+      replyTo = null
     }
   }
 
@@ -367,8 +495,36 @@ fun ChatDetailScreen(
             }
           }
         }
+        val quoted = m.replyTo ?: m.replyToWaId?.let { targetWa ->
+          messages.find { it.waMessageId == targetWa }?.let { orig ->
+            QuotedMessageDto(
+              id = orig.id,
+              waMessageId = orig.waMessageId,
+              direction = orig.direction,
+              type = orig.type,
+              body = orig.body,
+              fileName = orig.fileName,
+              mediaUrl = orig.mediaUrl,
+              sender = orig.user?.name,
+            )
+          }
+        }
         MessageBubble(
           m = m,
+          quoted = quoted,
+          contactName = conversation.contact.displayName,
+          canReply = canFreeForm && !m.waMessageId.isNullOrBlank() && m.waMessageId.startsWith("wamid."),
+          onReply = {
+            noteMode = false
+            replyTo = m
+          },
+          onJumpQuoted = { targetId ->
+            val targetIdx = messages.indexOfFirst { it.id == targetId }
+            if (targetIdx >= 0) {
+              val offset = if (hasMoreMessages) 1 else 0
+              scope.launch { listState.animateScrollToItem(targetIdx + offset) }
+            }
+          },
           onOpenUrl = { url ->
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
           },
@@ -385,7 +541,65 @@ fun ChatDetailScreen(
         .padding(horizontal = 8.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      if (quickReplies.isNotEmpty() && canFreeForm && !noteMode) {
+      val currentReply = replyTo
+      if (currentReply != null && canFreeForm && !noteMode) {
+        Surface(
+          color = Color.White,
+          shape = RoundedCornerShape(12.dp),
+          shadowElevation = 1.dp,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Box(
+              modifier = Modifier
+                .width(4.dp)
+                .height(50.dp)
+                .background(WaAccentBright, RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)),
+            )
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+              Text(
+                text = "Replying to ${if (currentReply.direction == "out") currentReply.user?.name ?: "You" else conversation.contact.displayName}",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = WaAccent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = quotedPreviewText(currentReply.type, currentReply.body, currentReply.fileName),
+                fontSize = 12.5.sp,
+                color = WaMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            if ((currentReply.type == "image" || currentReply.type == "sticker") && !currentReply.mediaUrl.isNullOrBlank()) {
+              AsyncImage(
+                model = currentReply.mediaUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                  .size(40.dp)
+                  .clip(RoundedCornerShape(6.dp)),
+              )
+            }
+            IconButton(onClick = { replyTo = null }, modifier = Modifier.size(34.dp)) {
+              Icon(Icons.Default.Close, contentDescription = "Cancel reply", tint = WaMuted, modifier = Modifier.size(18.dp))
+            }
+          }
+        }
+      }
+
+      if (quickReplies.isNotEmpty() && canFreeForm && !noteMode && !isRecording) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -436,8 +650,54 @@ fun ChatDetailScreen(
             }
           }
         }
+      } else if (isRecording) {
+        Surface(
+          color = Color.White,
+          shape = RoundedCornerShape(24.dp),
+          shadowElevation = 2.dp,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            IconButton(onClick = { cancelVoiceRecording() }, modifier = Modifier.size(40.dp)) {
+              Icon(Icons.Default.Delete, contentDescription = "Cancel recording", tint = Color(0xFFC0392B))
+            }
+            Box(
+              modifier = Modifier
+                .size(10.dp)
+                .background(Color(0xFFE5484D), CircleShape),
+            )
+            Text(
+              text = formatRecDuration(recSeconds),
+              fontWeight = FontWeight.Bold,
+              fontSize = 15.sp,
+              color = Color(0xFF111B21),
+            )
+            Text(
+              text = "Recording voice…",
+              fontSize = 13.sp,
+              color = WaMuted,
+              modifier = Modifier.weight(1f),
+            )
+            Box(
+              modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(WaAccentBright)
+                .clickable { sendVoiceRecording() },
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send voice note", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+          }
+        }
       } else {
-        // WhatsApp-style pill input + circular green Send button
+        // WhatsApp-style pill input + circular green Send / Mic button
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.Bottom,
@@ -455,12 +715,12 @@ fun ChatDetailScreen(
                 .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              IconButton(onClick = { noteMode = !noteMode }, modifier = Modifier.size(38.dp)) {
+              IconButton(onClick = { noteMode = !noteMode }, modifier = Modifier.size(36.dp)) {
                 Icon(
                   Icons.Default.EditNote,
                   contentDescription = "Internal note",
                   tint = if (noteMode) WaNoteText else WaMuted,
-                  modifier = Modifier.size(22.dp),
+                  modifier = Modifier.size(21.dp),
                 )
               }
 
@@ -472,7 +732,7 @@ fun ChatDetailScreen(
               ) {
                 if (text.isEmpty()) {
                   Text(
-                    text = if (noteMode) "Internal note (team only)" else "Message",
+                    text = if (noteMode) "Internal note (team only)" else if (replyTo != null) "Reply..." else "Message",
                     color = WaMuted,
                     fontSize = 15.5.sp,
                   )
@@ -488,39 +748,73 @@ fun ChatDetailScreen(
               }
 
               if (!noteMode) {
-                IconButton(onClick = { showTemplateDialog = true }, modifier = Modifier.size(36.dp)) {
-                  Icon(Icons.Default.Topic, contentDescription = "Templates", tint = WaMuted, modifier = Modifier.size(20.dp))
+                IconButton(onClick = { showLocationDialog = true }, modifier = Modifier.size(34.dp)) {
+                  Icon(Icons.Default.LocationOn, contentDescription = "Send location", tint = WaMuted, modifier = Modifier.size(19.dp))
+                }
+                IconButton(onClick = { showTemplateDialog = true }, modifier = Modifier.size(34.dp)) {
+                  Icon(Icons.Default.Topic, contentDescription = "Templates", tint = WaMuted, modifier = Modifier.size(19.dp))
                 }
                 IconButton(
                   onClick = { mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                  modifier = Modifier.size(36.dp),
+                  modifier = Modifier.size(34.dp),
                 ) {
-                  Icon(Icons.Default.PhotoLibrary, contentDescription = "Select multiple photos", tint = WaMuted, modifier = Modifier.size(20.dp))
+                  Icon(Icons.Default.PhotoLibrary, contentDescription = "Select multiple photos", tint = WaMuted, modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = { filePicker.launch("*/*") }, modifier = Modifier.size(36.dp)) {
-                  Icon(Icons.Default.AttachFile, contentDescription = "Attach files", tint = WaMuted, modifier = Modifier.size(20.dp))
+                IconButton(onClick = { filePicker.launch("*/*") }, modifier = Modifier.size(34.dp)) {
+                  Icon(Icons.Default.AttachFile, contentDescription = "Attach files", tint = WaMuted, modifier = Modifier.size(19.dp))
                 }
               }
             }
           }
 
+          val showSendBtn = noteMode || text.isNotBlank()
           Box(
             modifier = Modifier
               .size(46.dp)
               .clip(CircleShape)
-              .background(if (text.isNotBlank()) WaAccentBright else Color(0xFF9EB5AE))
-              .clickable(enabled = text.isNotBlank()) {
-                val content = text
-                text = ""
-                if (noteMode) onSendNote(content) else onSendText(content)
+              .background(if (!noteMode || text.isNotBlank()) WaAccentBright else Color(0xFF9EB5AE))
+              .clickable(enabled = !noteMode || text.isNotBlank()) {
+                if (showSendBtn) {
+                  val content = text
+                  val replyWa = replyTo?.waMessageId
+                  text = ""
+                  if (noteMode) {
+                    onSendNote(content)
+                  } else {
+                    replyTo = null
+                    onSendText(content, replyWa)
+                  }
+                } else {
+                  onRunWithMic { startVoiceRecording() }
+                }
               },
             contentAlignment = Alignment.Center,
           ) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White, modifier = Modifier.size(20.dp))
+            Icon(
+              imageVector = if (showSendBtn) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
+              contentDescription = if (showSendBtn) "Send" else "Record voice note",
+              tint = Color.White,
+              modifier = Modifier.size(20.dp),
+            )
           }
         }
       }
     }
+  }
+
+  if (showLocationDialog) {
+    SendLocationDialog(
+      contactName = conversation.contact.displayName,
+      onDismiss = { showLocationDialog = false },
+      onResolveLink = onResolveLocation,
+      onSend = { lat, lng, name, address ->
+        val replyWa = replyTo?.waMessageId
+        onSendLocation(lat, lng, name, address, replyWa) {
+          replyTo = null
+          showLocationDialog = false
+        }
+      },
+    )
   }
 
   if (showTemplateDialog) {
@@ -569,7 +863,15 @@ fun ChatDetailScreen(
 }
 
 @Composable
-private fun MessageBubble(m: MessageDto, onOpenUrl: (String) -> Unit) {
+private fun MessageBubble(
+  m: MessageDto,
+  quoted: QuotedMessageDto?,
+  contactName: String,
+  canReply: Boolean,
+  onReply: () -> Unit,
+  onJumpQuoted: (Long) -> Unit,
+  onOpenUrl: (String) -> Unit,
+) {
   if (m.direction == "note") {
     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), contentAlignment = Alignment.Center) {
       Surface(color = WaNoteBg, shape = RoundedCornerShape(8.dp), shadowElevation = 1.dp) {
@@ -592,15 +894,21 @@ private fun MessageBubble(m: MessageDto, onOpenUrl: (String) -> Unit) {
     bottomEnd = 10.dp,
   )
 
-  Box(
+  Row(
     modifier = Modifier.fillMaxWidth(),
-    contentAlignment = if (isOut) Alignment.CenterEnd else Alignment.CenterStart,
+    horizontalArrangement = if (isOut) Arrangement.End else Arrangement.Start,
+    verticalAlignment = Alignment.CenterVertically,
   ) {
+    if (isOut && canReply) {
+      IconButton(onClick = onReply, modifier = Modifier.size(30.dp)) {
+        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply / Tag", tint = WaMuted, modifier = Modifier.size(17.dp))
+      }
+    }
     Surface(
       color = if (isOut) WaOutBubble else Color.White,
       shape = shape,
       shadowElevation = 1.dp,
-      modifier = Modifier.widthIn(min = 96.dp, max = 305.dp),
+      modifier = Modifier.widthIn(min = 96.dp, max = 285.dp),
     ) {
       Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
         if (isOut && m.user != null) {
@@ -608,6 +916,56 @@ private fun MessageBubble(m: MessageDto, onOpenUrl: (String) -> Unit) {
         }
         if (m.type == "template") {
           Text("Template", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = WaNoteText)
+        }
+        if (quoted != null) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(bottom = 5.dp)
+              .clip(RoundedCornerShape(7.dp))
+              .background(if (isOut) Color(0x160B5E4C) else Color(0x100B141A))
+              .clickable { onJumpQuoted(quoted.id) },
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Box(
+              modifier = Modifier
+                .width(3.5.dp)
+                .height(42.dp)
+                .background(WaAccent),
+            )
+            Column(
+              modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+              Text(
+                text = if (quoted.direction == "out") quoted.sender ?: "You" else contactName,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = WaAccent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = quotedPreviewText(quoted.type, quoted.body, quoted.fileName),
+                fontSize = 12.sp,
+                color = WaMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            if ((quoted.type == "image" || quoted.type == "sticker") && !quoted.mediaUrl.isNullOrBlank()) {
+              AsyncImage(
+                model = quoted.mediaUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                  .padding(end = 4.dp)
+                  .size(36.dp)
+                  .clip(RoundedCornerShape(5.dp)),
+              )
+            }
+          }
         }
 
         when {
@@ -630,7 +988,10 @@ private fun MessageBubble(m: MessageDto, onOpenUrl: (String) -> Unit) {
               LinkifiedText(m.body)
             }
           }
-          m.type == "video" || m.type == "audio" || m.type == "document" -> {
+          m.type == "audio" -> {
+            AudioMessagePlayer(url = m.mediaUrl, isVoice = m.voice)
+          }
+          m.type == "video" || m.type == "document" -> {
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -655,14 +1016,38 @@ private fun MessageBubble(m: MessageDto, onOpenUrl: (String) -> Unit) {
             }
           }
           m.type == "location" -> {
-            val url = m.location?.let { "https://maps.google.com/?q=${it.latitude},${it.longitude}" }
+            val loc = m.location
+            val url = loc?.let { "https://maps.google.com/?q=${it.latitude},${it.longitude}" }
+            val title = loc?.name?.takeIf { it.isNotBlank() } ?: m.body ?: "Shared location"
+            val subtitle = loc?.address?.takeIf { it.isNotBlank() }
+              ?: loc?.let { "%.5f, %.5f".format(it.latitude, it.longitude) }
             Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              modifier = Modifier.clickable(enabled = url != null) { url?.let(onOpenUrl) },
+              verticalAlignment = Alignment.Top,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0x100B7A62))
+                .clickable(enabled = url != null) { url?.let(onOpenUrl) }
+                .padding(8.dp),
             ) {
-              Icon(Icons.Default.LocationOn, contentDescription = null, tint = WaAccent, modifier = Modifier.size(18.dp))
-              Text(m.body ?: "Shared location", fontSize = 14.sp, color = WaAccent)
+              Box(
+                modifier = Modifier
+                  .size(34.dp)
+                  .background(Color(0xFFE7F3EF), RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(Icons.Default.LocationOn, contentDescription = null, tint = WaAccent, modifier = Modifier.size(20.dp))
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF111B21))
+                if (!subtitle.isNullOrBlank() && subtitle != title) {
+                  Text(subtitle, fontSize = 12.sp, color = WaMuted)
+                }
+                if (url != null) {
+                  Text("Open in Google Maps ↗", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = WaAccent)
+                }
+              }
             }
           }
           m.type == "call" || m.type == "call_permission" -> {
@@ -696,7 +1081,304 @@ private fun MessageBubble(m: MessageDto, onOpenUrl: (String) -> Unit) {
         }
       }
     }
+    if (!isOut && canReply) {
+      IconButton(onClick = onReply, modifier = Modifier.size(30.dp)) {
+        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply / Tag", tint = WaMuted, modifier = Modifier.size(17.dp))
+      }
+    }
   }
+}
+
+@Composable
+private fun AudioMessagePlayer(url: String?, isVoice: Boolean) {
+  var playing by remember(url) { mutableStateOf(false) }
+  var loading by remember(url) { mutableStateOf(false) }
+  var positionMs by remember(url) { mutableIntStateOf(0) }
+  var durationMs by remember(url) { mutableIntStateOf(0) }
+  var player by remember(url) { mutableStateOf<MediaPlayer?>(null) }
+
+  DisposableEffect(url) {
+    onDispose {
+      runCatching { player?.stop() }
+      runCatching { player?.release() }
+      player = null
+    }
+  }
+
+  LaunchedEffect(playing, player) {
+    while (playing && player != null) {
+      runCatching {
+        positionMs = player?.currentPosition ?: positionMs
+        val d = player?.duration ?: 0
+        if (d > 0) durationMs = d
+      }
+      delay(250)
+    }
+  }
+
+  fun togglePlay() {
+    if (url.isNullOrBlank()) return
+    val current = player
+    if (current != null) {
+      if (playing) {
+        runCatching { current.pause() }
+        playing = false
+      } else {
+        runCatching { current.start() }
+        playing = true
+      }
+      return
+    }
+    loading = true
+    runCatching {
+      val mp = MediaPlayer().apply {
+        setAudioAttributes(
+          AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build(),
+        )
+        setDataSource(url)
+        setOnPreparedListener {
+          loading = false
+          durationMs = it.duration.coerceAtLeast(1)
+          it.start()
+          playing = true
+        }
+        setOnCompletionListener {
+          playing = false
+          positionMs = 0
+          runCatching { it.seekTo(0) }
+        }
+        setOnErrorListener { _, _, _ ->
+          loading = false
+          playing = false
+          true
+        }
+        prepareAsync()
+      }
+      player = mp
+    }.onFailure {
+      loading = false
+      playing = false
+    }
+  }
+
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(vertical = 2.dp),
+  ) {
+    Box(
+      modifier = Modifier
+        .size(36.dp)
+        .clip(CircleShape)
+        .background(WaAccentBright)
+        .clickable(enabled = !url.isNullOrBlank() && !loading) { togglePlay() },
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+        contentDescription = if (playing) "Pause" else "Play",
+        tint = Color.White,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      val progress = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+      LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+        color = WaAccent,
+        trackColor = Color(0x240B7A62),
+      )
+      Text(
+        text = when {
+          loading -> "Loading voice note..."
+          durationMs > 0 -> "${formatRecDuration(positionMs / 1000)} / ${formatRecDuration(durationMs / 1000)}"
+          isVoice -> "Voice message"
+          else -> "Audio message"
+        },
+        fontSize = 11.sp,
+        color = WaMuted,
+      )
+    }
+  }
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+private fun SendLocationDialog(
+  contactName: String,
+  onDismiss: () -> Unit,
+  onResolveLink: suspend (String) -> ResolvedLocationDto,
+  onSend: (lat: Double, lng: Double, name: String?, address: String?) -> Unit,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var linkInput by remember { mutableStateOf("") }
+  var latText by remember { mutableStateOf("") }
+  var lngText by remember { mutableStateOf("") }
+  var name by remember { mutableStateOf("") }
+  var address by remember { mutableStateOf("") }
+  var busy by remember { mutableStateOf(false) }
+  var error by remember { mutableStateOf<String?>(null) }
+
+  fun fetchGpsLocation() {
+    error = null
+    runCatching {
+      val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+      val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+      val best = providers.mapNotNull { p -> runCatching { lm?.getLastKnownLocation(p) }.getOrNull() }
+        .maxByOrNull { it.time }
+      if (best != null) {
+        latText = "%.6f".format(best.latitude)
+        lngText = "%.6f".format(best.longitude)
+      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && lm != null) {
+        val provider = if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
+        busy = true
+        lm.getCurrentLocation(provider, null, ContextCompat.getMainExecutor(context)) { loc ->
+          busy = false
+          if (loc != null) {
+            latText = "%.6f".format(loc.latitude)
+            lngText = "%.6f".format(loc.longitude)
+          } else {
+            error = "Could not get GPS fix. Turn on GPS or paste a Google Maps link."
+          }
+        }
+      } else {
+        error = "Turn on GPS or paste a Google Maps link."
+      }
+    }.onFailure {
+      busy = false
+      error = it.message ?: "Could not read GPS location."
+    }
+  }
+
+  val locPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { perms ->
+    val ok = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true || perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    if (ok) fetchGpsLocation() else error = "Location permission denied."
+  }
+
+  fun requestGps() {
+    val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (fine || coarse) fetchGpsLocation()
+    else locPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+  }
+
+  val latVal = latText.trim().toDoubleOrNull()
+  val lngVal = lngText.trim().toDoubleOrNull()
+  val validCoords = latVal != null && lngVal != null && latVal in -90.0..90.0 && lngVal in -180.0..180.0
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Location → $contactName", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+          onClick = { requestGps() },
+          enabled = !busy,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(if (busy) "Getting GPS..." else "Use current GPS location")
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          OutlinedTextField(
+            value = linkInput,
+            onValueChange = { linkInput = it },
+            label = { Text("Google Maps link / lat,lng") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+          TextButton(
+            enabled = linkInput.isNotBlank() && !busy,
+            onClick = {
+              error = null
+              busy = true
+              scope.launch {
+                try {
+                  val res = onResolveLink(linkInput.trim())
+                  latText = res.latitude.toString()
+                  lngText = res.longitude.toString()
+                  if (!res.name.isNullOrBlank() && name.isBlank()) name = res.name
+                } catch (e: Exception) {
+                  error = e.message ?: "Invalid Maps link"
+                } finally {
+                  busy = false
+                }
+              }
+            },
+          ) { Text("Read") }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = latText,
+            onValueChange = { latText = it },
+            label = { Text("Latitude") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+          OutlinedTextField(
+            value = lngText,
+            onValueChange = { lngText = it },
+            label = { Text("Longitude") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        OutlinedTextField(
+          value = name,
+          onValueChange = { name = it },
+          label = { Text("Place name (optional)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = address,
+          onValueChange = { address = it },
+          label = { Text("Address (optional)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (!error.isNullOrBlank()) {
+          Text(error!!, fontSize = 12.sp, color = Color(0xFFC0392B))
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          if (validCoords) onSend(latVal!!, lngVal!!, name.trim().ifBlank { null }, address.trim().ifBlank { null })
+        },
+        enabled = validCoords && !busy,
+        colors = ButtonDefaults.buttonColors(containerColor = WaAccent),
+      ) { Text("Send") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+  )
+}
+
+private fun quotedPreviewText(type: String, body: String?, fileName: String?): String = when (type) {
+  "image" -> if (!body.isNullOrBlank()) "Photo: $body" else "Photo"
+  "video" -> if (!body.isNullOrBlank()) "Video: $body" else "Video"
+  "audio" -> "Voice message"
+  "document" -> fileName ?: "Document"
+  "sticker" -> "Sticker"
+  "location" -> if (!body.isNullOrBlank()) "Location: $body" else "Location"
+  else -> body.orEmpty().ifBlank { type }
+}
+
+private fun formatRecDuration(sec: Int): String {
+  val m = sec / 60
+  val s = sec % 60
+  return "%d:%02d".format(m, s)
 }
 
 @Composable

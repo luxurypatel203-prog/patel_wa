@@ -54,11 +54,23 @@ export function sendText(to, body, replyTo) {
 }
 
 /** type: image | video | audio | document | sticker */
-export function sendMedia(to, type, mediaId, caption, fileName) {
+export function sendMedia(to, type, mediaId, caption, fileName, options = {}) {
   const obj = { id: mediaId }
   if (caption && ['image', 'video', 'document'].includes(type)) obj.caption = caption
   if (fileName && type === 'document') obj.filename = fileName
-  return send(to, { type, [type]: obj })
+  if (type === 'audio' && options.voice) obj.voice = true
+  const msg = { type, [type]: obj }
+  if (options.replyTo) msg.context = { message_id: options.replyTo }
+  return send(to, msg)
+}
+
+export function sendLocation(to, { latitude, longitude, name, address }, replyTo) {
+  const location = { latitude: Number(latitude), longitude: Number(longitude) }
+  if (name) location.name = String(name)
+  if (address) location.address = String(address)
+  const msg = { type: 'location', location }
+  if (replyTo) msg.context = { message_id: replyTo }
+  return send(to, msg)
 }
 
 export function sendTemplate(to, name, language, params = []) {
@@ -80,10 +92,11 @@ export async function markAsRead(wamid) {
 
 /** Upload a local file to WhatsApp, returns media id. */
 export async function uploadMedia(filePath, mime, fileName) {
+  const baseMime = String(mime || 'application/octet-stream').split(';')[0].trim()
   const form = new FormData()
   form.append('messaging_product', 'whatsapp')
-  form.append('type', mime)
-  form.append('file', new Blob([fs.readFileSync(filePath)], { type: mime }), fileName)
+  form.append('type', baseMime)
+  form.append('file', new Blob([fs.readFileSync(filePath)], { type: baseMime }), fileName)
   const res = await call(`${base()}/${wa.phoneNumberId}/media`, { method: 'POST', body: form })
   return (await json(res)).id
 }

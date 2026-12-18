@@ -229,9 +229,15 @@ api.get('/conversations/:id/messages', h(async (req, res) => {
   const before = Number(req.query.before) || null
   const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200))
   const rows = await all(
-    `SELECT m.*, u.id AS _u_id, u.name AS _u_name
+    `SELECT m.*,
+       u.id AS _u_id, u.name AS _u_name,
+       rm.id AS _rm_id, rm.wa_message_id AS _rm_wa_id, rm.direction AS _rm_dir,
+       rm.type AS _rm_type, rm.body AS _rm_body, rm.file_name AS _rm_file_name,
+       rm.media_path AS _rm_media_path, rm.media_id AS _rm_media_id, ru.name AS _rm_user_name
      FROM messages m
      LEFT JOIN users u ON u.id = m.user_id
+     LEFT JOIN messages rm ON rm.wa_message_id = m.reply_to_wa_id
+     LEFT JOIN users ru ON ru.id = rm.user_id
      WHERE m.conversation_id = ? ${before ? 'AND m.id < ?' : ''}
      ORDER BY m.id DESC
      LIMIT ?`,
@@ -240,7 +246,21 @@ api.get('/conversations/:id/messages', h(async (req, res) => {
   const hasMore = rows.length > limit
   const pageRows = hasMore ? rows.slice(0, limit) : rows
   const data = await Promise.all(
-    pageRows.reverse().map((r) => messageResource(r, r._u_id ? { id: r._u_id, name: r._u_name } : null)),
+    pageRows.reverse().map((r) => messageResource(
+      r,
+      r._u_id ? { id: r._u_id, name: r._u_name } : null,
+      r._rm_id ? {
+        id: r._rm_id,
+        wa_message_id: r._rm_wa_id,
+        direction: r._rm_dir,
+        type: r._rm_type,
+        body: r._rm_body,
+        file_name: r._rm_file_name,
+        media_path: r._rm_media_path,
+        media_id: r._rm_media_id,
+        user_name: r._rm_user_name,
+      } : null,
+    )),
   )
   res.json({ data, meta: { has_more: hasMore, limit } })
 }))
@@ -248,7 +268,8 @@ api.get('/conversations/:id/messages', h(async (req, res) => {
 /**
  * Send one of:
  *  text:     { text, reply_to }
- *  file:     multipart { file, caption }
+ *  file:     multipart { file, caption, voice, reply_to }
+ *  location: { location: { latitude, longitude, name, address }, reply_to }
  *  template: { template_id, params: [] }
  *  note:     { note }
  */
@@ -256,23 +277,88 @@ api.post('/conversations/:id/messages', upload.single('file'), json, h(async (re
   const conv = await findConv(req.params.id)
   const contact = await one('SELECT blocked FROM contacts WHERE id = ?', conv.contact_id)
   const b = req.body || {}
+  const rawReply = str(b.reply_to, 200)
+  const replyTo = rawReply && rawReply.startsWith('wamid.') ? rawReply : null
   try {
     if (contact.blocked && !b.note) throw bad('This contact is blocked.')
     let m
     if (str(b.note)) m = await inbox.addNote(conv, req.user.id, str(b.note))
-    else if (req.file) m = await inbox.sendFile(conv, req.user.id, req.file, str(b.caption, 1024) || null)
-    else if (b.template_id) {
+    else if (req.file) {
+      const voice = b.voice === '1' || b.voice === 'true' || b.voice === true
+      m = await inbox.sendFile(conv, req.user.id, req.file, str(b.caption, 1024) || null, { replyTo, voice })
+    } else if (b.location && typeof b.location === 'object') {
+      m = await inbox.sendLocation(conv, req.user.id, b.location, replyTo)
+    } else if (b.template_id) {
       const t = await one('SELECT * FROM templates WHERE id = ?', Number(b.template_id))
       if (!t) throw bad('Template not found.')
       const params = Array.isArray(b.params) ? b.params.map((p) => str(String(p), 1024)) : []
       if (params.length < inbox.templateParamCount(t)) throw bad('Fill all template values.')
       m = await inbox.sendTemplate(conv, req.user.id, t, params)
-    } else if (str(b.text)) m = await inbox.sendText(conv, req.user.id, str(b.text), str(b.reply_to, 200) || null)
+    } else if (str(b.text)) m = await inbox.sendText(conv, req.user.id, str(b.text), replyTo)
     else throw bad('Nothing to send.')
     res.status(201).json({ data: await messageResource(m) })
   } finally {
     if (req.file && fs.existsSync(req.file.path)) fs.unlink(req.file.path, () => {})
   }
+}))
+
+// ---- Google Maps URL / coordinate resolver for Send Location
+function parseLocationFromText(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  // Exact pin coordinates in Google Maps URLs: !3d<lat>!4d<lng>
+  const pin = s.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/)
+  const at = s.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/)
+  const q = s.match(/[?&](?:q|ll|query|destination|center)=(-?\d+(?:\.\d+)?)(?:%2C|,)\s*(-?\d+(?:\.\d+)?)/i)
+  const bare = s.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/)
+  const m = pin || q || at || bare
+  if (!m) return null
+  const latitude = Number(m[1])
+  const longitude = Number(m[2])
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null
+  let name = ''
+  const place = s.match(/\/maps\/place\/([^/@?]+)/i)
+  if (place) {
+    try { name = decodeURIComponent(place[1].replace(/\+/g, ' ')).trim() } catch {}
+  }
+  return { latitude, longitude, name }
+}
+
+const MAPS_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'maps.google.com', 'www.google.com', 'google.com', 'g.co'])
+
+api.post('/resolve-location', json, h(async (req, res) => {
+  const input = str(req.body?.input, 2000)
+  if (!input) throw bad('Paste a Google Maps link or coordinates.')
+  let parsed = parseLocationFromText(input)
+  if (parsed) return res.json({ data: parsed })
+
+  const urlMatch = input.match(/https?:\/\/\S+/i)
+  if (!urlMatch) throw bad('Could not find coordinates in that text. Paste a Google Maps link or "lat, lng".')
+
+  let target
+  try { target = new URL(urlMatch[0]) } catch { throw bad('Invalid link.') }
+  if (!MAPS_HOSTS.has(target.hostname.toLowerCase())) {
+    throw bad('Only Google Maps links or "latitude, longitude" are supported.')
+  }
+
+  let currentUrl = target.toString()
+  for (let hop = 0; hop < 5; hop++) {
+    const r = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(8000) })
+    const loc = r.headers.get('location')
+    if (!loc) {
+      const body = await r.text().catch(() => '')
+      parsed = parseLocationFromText(currentUrl) || parseLocationFromText(body)
+      break
+    }
+    const nextUrl = new URL(loc, currentUrl)
+    currentUrl = nextUrl.toString()
+    parsed = parseLocationFromText(currentUrl)
+    if (parsed) break
+    if (!MAPS_HOSTS.has(nextUrl.hostname.toLowerCase()) && !nextUrl.hostname.toLowerCase().endsWith('.google.com')) break
+  }
+
+  if (!parsed) throw bad('Could not extract coordinates from that link. Copy the full Google Maps link or enter latitude & longitude.')
+  res.json({ data: parsed })
 }))
 
 // ---- contacts

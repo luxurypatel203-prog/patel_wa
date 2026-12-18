@@ -122,8 +122,11 @@ object ApiClient {
   suspend fun getMessages(convId: Long, beforeId: Long? = null): List<MessageDto> =
     getMessagesResponse(convId, beforeId).data
 
-  suspend fun sendText(convId: Long, text: String): MessageDto =
-    execute(authRequest("/conversations/$convId/messages").post(jsonBody(mapOf("text" to text))).build(), SingleMessageResponse::class.java).data
+  suspend fun sendText(convId: Long, text: String, replyToWaId: String? = null): MessageDto {
+    val body = mutableMapOf<String, Any>("text" to text)
+    if (!replyToWaId.isNullOrBlank()) body["reply_to"] = replyToWaId
+    return execute(authRequest("/conversations/$convId/messages").post(jsonBody(body)).build(), SingleMessageResponse::class.java).data
+  }
 
   suspend fun sendNote(convId: Long, note: String): MessageDto =
     execute(authRequest("/conversations/$convId/messages").post(jsonBody(mapOf("note" to note))).build(), SingleMessageResponse::class.java).data
@@ -134,14 +137,48 @@ object ApiClient {
       SingleMessageResponse::class.java,
     ).data
 
-  suspend fun sendFile(convId: Long, bytes: ByteArray, fileName: String, mimeType: String, caption: String?): MessageDto {
+  suspend fun sendFile(
+    convId: Long,
+    bytes: ByteArray,
+    fileName: String,
+    mimeType: String,
+    caption: String?,
+    replyToWaId: String? = null,
+    voice: Boolean = false,
+  ): MessageDto {
     val fileBody = bytes.toRequestBody(mimeType.toMediaType())
     val mp = MultipartBody.Builder().setType(MultipartBody.FORM)
       .addFormDataPart("file", fileName, fileBody)
-      .apply { if (!caption.isNullOrBlank()) addFormDataPart("caption", caption.trim()) }
+      .apply {
+        if (!caption.isNullOrBlank()) addFormDataPart("caption", caption.trim())
+        if (!replyToWaId.isNullOrBlank()) addFormDataPart("reply_to", replyToWaId)
+        if (voice) addFormDataPart("voice", "1")
+      }
       .build()
     return execute(authRequest("/conversations/$convId/messages").post(mp).build(), SingleMessageResponse::class.java).data
   }
+
+  suspend fun sendLocation(
+    convId: Long,
+    latitude: Double,
+    longitude: Double,
+    name: String?,
+    address: String?,
+    replyToWaId: String? = null,
+  ): MessageDto {
+    val loc = mutableMapOf<String, Any>("latitude" to latitude, "longitude" to longitude)
+    if (!name.isNullOrBlank()) loc["name"] = name.trim()
+    if (!address.isNullOrBlank()) loc["address"] = address.trim()
+    val body = mutableMapOf<String, Any>("location" to loc)
+    if (!replyToWaId.isNullOrBlank()) body["reply_to"] = replyToWaId
+    return execute(authRequest("/conversations/$convId/messages").post(jsonBody(body)).build(), SingleMessageResponse::class.java).data
+  }
+
+  suspend fun resolveLocation(input: String): ResolvedLocationDto =
+    execute(
+      authRequest("/resolve-location").post(jsonBody(mapOf("input" to input))).build(),
+      ResolveLocationResponse::class.java,
+    ).data
 
   suspend fun updateContact(contactId: Long, patch: Map<String, Any?>): ContactDto =
     execute(authRequest("/contacts/$contactId").patch(jsonBody(patch)).build(), SingleContactResponse::class.java).data

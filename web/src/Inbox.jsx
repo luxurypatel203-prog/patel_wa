@@ -171,11 +171,14 @@ export default function Inbox({ user, onLogout }) {
     try {
       const r = await api.post(`/conversations/${activeId}/messages`, payload)
       upsertMessage({ ...r.data, conversation_id: activeId })
-      upsertConversation({ ...active, last_message_at: r.data.created_at, last_message_preview: r.data.body || r.data.file_name || active.last_message_preview })
+      const preview = r.data.body || r.data.file_name || (r.data.type === 'audio' ? 'Voice message' : r.data.type === 'location' ? 'Location' : active.last_message_preview)
+      upsertConversation({ ...active, last_message_at: r.data.created_at, last_message_preview: preview })
       if (r.data.status === 'failed') showError(r.data.error || 'Message failed')
       return true
     } catch (e) { showError(e); return false }
   }
+
+  const resolveLocation = (input) => api.post('/resolve-location', { input })
 
   const updateConversation = async (patch) => {
     try { upsertConversation((await api.patch(`/conversations/${activeId}`, patch)).data) } catch (e) { showError(e) }
@@ -256,6 +259,8 @@ export default function Inbox({ user, onLogout }) {
             team={team}
             quickReplies={quickReplies}
             onSend={send}
+            onResolveLocation={resolveLocation}
+            onError={showError}
             onLoadOlder={loadOlder}
             onUpdate={updateConversation}
             onOpenTemplates={() => setModal('template')}

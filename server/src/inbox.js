@@ -2,11 +2,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import ffmpegPath from 'ffmpeg-static'
 import { config } from './config.js'
 import { nowIso, one, run, tx } from './db.js'
 import * as wa from './whatsapp.js'
 import * as push from './push.js'
 import { conversationResource, isWindowOpen, messageResource, previewText } from './resources.js'
+
+const execFileAsync = promisify(execFile)
 
 // ---------------------------------------------------------------- realtime
 let io = null
@@ -189,32 +194,109 @@ export async function sendText(conv, userId, text, replyTo) {
   return deliver(id, async () => wa.sendText(await waIdOf(conv), text, replyTo))
 }
 
-/** file = multer file object (already saved to a temp path) */
-export async function sendFile(conv, userId, file, caption) {
-  ensureWindowOpen(conv)
-  const mime = file.mimetype || 'application/octet-stream'
-  const type = ['image/jpeg', 'image/png'].includes(mime) ? 'image'
-    : mime.startsWith('video/') ? 'video'
-    : mime.startsWith('audio/') ? 'audio' : 'document'
+const META_AUDIO_MIMES = new Set(['audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/aac', 'audio/amr'])
 
-  const rel = newStoragePath(file.originalname, mime)
-  const dest = path.join(config.storageDir, rel)
+async function convertToVoiceOgg(srcPath, destPath) {
+  if (!ffmpegPath) throw new Error('ffmpeg binary not available')
+  await execFileAsync(
+    ffmpegPath,
+    ['-y', '-i', srcPath, '-vn', '-c:a', 'libopus', '-b:a', '32k', '-ac', '1', '-ar', '48000', '-vbr', 'on', '-application', 'voip', destPath],
+    { timeout: 60000 },
+  )
+}
+
+function moveTempFile(src, dest) {
   try {
-    fs.renameSync(file.path, dest)
+    fs.renameSync(src, dest)
   } catch (e) {
     if (e.code !== 'EXDEV') throw e
-    fs.copyFileSync(file.path, dest)
-    fs.unlinkSync(file.path)
+    fs.copyFileSync(src, dest)
+    fs.unlinkSync(src)
+  }
+}
+
+/** file = multer file object (already saved to a temp path) */
+export async function sendFile(conv, userId, file, caption, options = {}) {
+  ensureWindowOpen(conv)
+  const replyTo = options.replyTo || null
+  const wantVoice = !!options.voice
+  let mime = String(file.mimetype || 'application/octet-stream').split(';')[0].trim().toLowerCase()
+  let fileName = file.originalname || 'file'
+  let fileSize = file.size
+  let isVoice = false
+
+  const needsAudioTranscode = wantVoice || (mime.startsWith('audio/') && !META_AUDIO_MIMES.has(mime))
+  let type
+  let rel
+  let dest
+
+  if (needsAudioTranscode) {
+    type = 'audio'
+    rel = newStoragePath('voice-note.ogg', 'audio/ogg')
+    dest = path.join(config.storageDir, rel)
+    try {
+      await convertToVoiceOgg(file.path, dest)
+      mime = 'audio/ogg'
+      fileName = wantVoice ? 'voice-note.ogg' : (fileName.replace(/\.[^.]+$/, '') + '.ogg')
+      fileSize = fs.statSync(dest).size
+      isVoice = wantVoice
+      if (fs.existsSync(file.path)) fs.unlinkSync(file.path)
+    } catch (e) {
+      console.error('[audio-convert]', e.message)
+      if (fs.existsSync(dest)) fs.unlinkSync(dest)
+      if (META_AUDIO_MIMES.has(mime)) {
+        rel = newStoragePath(fileName, mime)
+        dest = path.join(config.storageDir, rel)
+        moveTempFile(file.path, dest)
+        isVoice = wantVoice && mime === 'audio/ogg'
+      } else {
+        throw new UserError('Could not process voice recording. Please try recording again.')
+      }
+    }
+  } else {
+    type = ['image/jpeg', 'image/png'].includes(mime) ? 'image'
+      : mime.startsWith('video/') ? 'video'
+      : mime.startsWith('audio/') ? 'audio' : 'document'
+    rel = newStoragePath(fileName, mime)
+    dest = path.join(config.storageDir, rel)
+    moveTempFile(file.path, dest)
   }
 
   const id = await createOutgoing(conv, userId, {
-    type, body: caption || null, media_path: rel, media_mime: mime, file_name: file.originalname, file_size: file.size,
+    type,
+    body: caption || null,
+    media_path: rel,
+    media_mime: mime,
+    file_name: fileName,
+    file_size: fileSize,
+    reply_to_wa_id: replyTo,
+    payload: isVoice ? { voice: true } : null,
   })
   return deliver(id, async () => {
-    const mediaId = await wa.uploadMedia(path.join(config.storageDir, rel), mime, file.originalname)
+    const mediaId = await wa.uploadMedia(dest, mime, fileName)
     await run('UPDATE messages SET media_id = ? WHERE id = ?', mediaId, id)
-    return wa.sendMedia(await waIdOf(conv), type, mediaId, caption, file.originalname)
+    return wa.sendMedia(await waIdOf(conv), type, mediaId, caption, fileName, { replyTo, voice: isVoice })
   })
+}
+
+export async function sendLocation(conv, userId, loc, replyTo = null) {
+  ensureWindowOpen(conv)
+  const latitude = Number(loc?.latitude)
+  const longitude = Number(loc?.longitude)
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+    throw new UserError('Enter a valid latitude (-90 to 90) and longitude (-180 to 180).')
+  }
+  const name = typeof loc?.name === 'string' ? loc.name.trim().slice(0, 200) : ''
+  const address = typeof loc?.address === 'string' ? loc.address.trim().slice(0, 500) : ''
+  const location = { latitude, longitude, ...(name ? { name } : {}), ...(address ? { address } : {}) }
+  const body = [name, address].filter(Boolean).join(' — ') || `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
+  const id = await createOutgoing(conv, userId, {
+    type: 'location',
+    body,
+    reply_to_wa_id: replyTo || null,
+    payload: { location },
+  })
+  return deliver(id, async () => wa.sendLocation(await waIdOf(conv), location, replyTo || null))
 }
 
 export function templateBody(t) {

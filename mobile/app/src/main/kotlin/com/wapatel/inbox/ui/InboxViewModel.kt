@@ -16,8 +16,10 @@ import com.wapatel.inbox.data.Prefs
 import com.wapatel.inbox.data.QuickReplyDto
 import com.wapatel.inbox.data.RealtimeClient
 import com.wapatel.inbox.data.RealtimeEvent
+import com.wapatel.inbox.data.ResolvedLocationDto
 import com.wapatel.inbox.data.TemplateDto
 import com.wapatel.inbox.data.UserDto
+import java.io.File
 import com.wapatel.inbox.push.LiveInboxService
 import com.wapatel.inbox.push.NotificationHelper
 import kotlinx.coroutines.Dispatchers
@@ -303,12 +305,12 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  fun sendText(convId: Long, text: String) {
+  fun sendText(convId: Long, text: String, replyToWaId: String? = null) {
     val clean = text.trim()
     if (clean.isEmpty()) return
     viewModelScope.launch {
       try {
-        val msg = ApiClient.sendText(convId, clean)
+        val msg = ApiClient.sendText(convId, clean, replyToWaId)
         upsertMessage(msg)
         if (msg.status == "failed") showToast(msg.error ?: "Message failed")
       } catch (e: Exception) {
@@ -330,7 +332,7 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  fun sendFiles(convId: Long, context: Context, uris: List<Uri>, caption: String?) {
+  fun sendFiles(convId: Long, context: Context, uris: List<Uri>, caption: String?, replyToWaId: String? = null) {
     if (uris.isEmpty()) return
     viewModelScope.launch {
       if (uris.size > 1) showToast("Sending ${uris.size} files...")
@@ -349,7 +351,8 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
             Triple(data, fileName, mimeType)
           }
           val cap = if (index == 0) caption else null
-          val msg = ApiClient.sendFile(convId, bytes, name, mime, cap)
+          val rep = if (index == 0) replyToWaId else null
+          val msg = ApiClient.sendFile(convId, bytes, name, mime, cap, replyToWaId = rep)
           upsertMessage(msg)
           if (msg.status == "failed") showToast(msg.error ?: "File upload failed")
         } catch (e: Exception) {
@@ -358,6 +361,57 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
       }
     }
   }
+
+  fun sendVoice(convId: Long, file: File, mimeType: String, replyToWaId: String? = null) {
+    viewModelScope.launch {
+      try {
+        val bytes = withContext(Dispatchers.IO) {
+          try {
+            if (!file.exists() || file.length() < 256L) throw IllegalStateException("Voice recording too short")
+            file.readBytes()
+          } finally {
+            runCatching { file.delete() }
+          }
+        }
+        val msg = ApiClient.sendFile(
+          convId = convId,
+          bytes = bytes,
+          fileName = file.name,
+          mimeType = mimeType,
+          caption = null,
+          replyToWaId = replyToWaId,
+          voice = true,
+        )
+        upsertMessage(msg)
+        if (msg.status == "failed") showToast(msg.error ?: "Voice note failed")
+      } catch (e: Exception) {
+        showToast(e.message)
+      }
+    }
+  }
+
+  fun sendLocation(
+    convId: Long,
+    latitude: Double,
+    longitude: Double,
+    name: String?,
+    address: String?,
+    replyToWaId: String? = null,
+    onDone: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      try {
+        val msg = ApiClient.sendLocation(convId, latitude, longitude, name, address, replyToWaId)
+        upsertMessage(msg)
+        if (msg.status == "failed") showToast(msg.error ?: "Location send failed")
+        onDone()
+      } catch (e: Exception) {
+        showToast(e.message)
+      }
+    }
+  }
+
+  suspend fun resolveLocation(input: String): ResolvedLocationDto = ApiClient.resolveLocation(input)
 
   fun sendTemplate(convId: Long, templateId: Long, params: List<String>, onDone: () -> Unit = {}) {
     viewModelScope.launch {

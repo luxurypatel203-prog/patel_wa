@@ -90,6 +90,27 @@ data class LocationDto(
   val address: String? = null,
 )
 
+data class QuotedMessageDto(
+  val id: Long,
+  @SerializedName("wa_message_id") val waMessageId: String? = null,
+  val direction: String = "in",
+  val type: String = "text",
+  val body: String? = null,
+  @SerializedName("file_name") val fileName: String? = null,
+  @SerializedName("media_url") val mediaUrl: String? = null,
+  val sender: String? = null,
+)
+
+data class ResolvedLocationDto(
+  val latitude: Double,
+  val longitude: Double,
+  val name: String? = null,
+)
+
+data class ResolveLocationResponse(
+  val data: ResolvedLocationDto,
+)
+
 data class MessageDto(
   val id: Long,
   @SerializedName("conversation_id") val conversationId: Long,
@@ -99,9 +120,12 @@ data class MessageDto(
   val status: String = "pending",
   val error: String? = null,
   @SerializedName("wa_message_id") val waMessageId: String? = null,
+  @SerializedName("reply_to_wa_id") val replyToWaId: String? = null,
+  @SerializedName("reply_to") val replyTo: QuotedMessageDto? = null,
   @SerializedName("media_url") val mediaUrl: String? = null,
   @SerializedName("media_pending") val mediaPending: Boolean = false,
   @SerializedName("media_mime") val mediaMime: String? = null,
+  val voice: Boolean = false,
   @SerializedName("file_name") val fileName: String? = null,
   @SerializedName("file_size") val fileSize: Long? = null,
   val location: LocationDto? = null,

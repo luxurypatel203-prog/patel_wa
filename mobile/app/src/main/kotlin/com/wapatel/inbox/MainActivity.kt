@@ -183,9 +183,16 @@ class MainActivity : ComponentActivity() {
                   onClearInitialTemplate = { vm.setOpenTemplateSheet(false) },
                   onBack = { vm.closeConversation() },
                   onLoadOlder = { vm.loadOlderMessages(activeConv.id) },
-                  onSendText = { vm.sendText(activeConv.id, it) },
+                  onSendText = { txt, replyWa -> vm.sendText(activeConv.id, txt, replyWa) },
                   onSendNote = { vm.sendNote(activeConv.id, it) },
-                  onSendFiles = { uris, cap -> vm.sendFiles(activeConv.id, this@MainActivity, uris, cap) },
+                  onSendFiles = { uris, cap, replyWa -> vm.sendFiles(activeConv.id, this@MainActivity, uris, cap, replyWa) },
+                  onSendVoice = { file, mime, replyWa -> vm.sendVoice(activeConv.id, file, mime, replyWa) },
+                  onSendLocation = { lat, lng, name, addr, replyWa, done ->
+                    vm.sendLocation(activeConv.id, lat, lng, name, addr, replyWa, done)
+                  },
+                  onResolveLocation = { vm.resolveLocation(it) },
+                  onRunWithMic = { runWithMic(it) },
+                  onShowToast = { vm.showToast(it) },
                   onSendTemplate = { tplId, params, done -> vm.sendTemplate(activeConv.id, tplId, params, done) },
                   onSyncTemplates = { vm.syncTemplates() },
                   onAssign = { assigneeId -> vm.updateConversation(activeConv.id, assignedUserId = assigneeId, updateAssignee = true) },
