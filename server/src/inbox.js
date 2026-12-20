@@ -18,6 +18,20 @@ let io = null
 export const setIo = (server) => (io = server)
 export const getIo = () => io
 
+/** Immediately disconnect active realtime sockets for a user (or all users if userId is null). */
+export function disconnectUserSockets(userId = null) {
+  if (!io) return 0
+  let count = 0
+  for (const socket of io.sockets.sockets.values()) {
+    if (userId == null || socket.data.user?.id === userId) {
+      socket.emit('auth.logout')
+      socket.disconnect(true)
+      count++
+    }
+  }
+  return count
+}
+
 export async function emitMessage(messageId) {
   const m = await one('SELECT * FROM messages WHERE id = ?', messageId)
   if (!m || !io) return

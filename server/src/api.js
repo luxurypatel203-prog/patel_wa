@@ -92,8 +92,17 @@ api.use(requireAuth)
 
 api.get('/me', (req, res) => res.json({ user: publicUser(req.user) }))
 api.post('/logout', (req, res) => res.json({ ok: true })) // token is dropped by the client
-api.post('/logout-all', h(async (req, res) => {
-  await run('UPDATE users SET token_version = token_version + 1 WHERE id = ?', req.user.id)
+api.post('/logout-all', json, h(async (req, res) => {
+  const allUsers = req.user.role === 'admin' && req.body?.all_users === true
+  if (allUsers) {
+    await run('UPDATE users SET token_version = token_version + 1')
+    await run('DELETE FROM device_tokens')
+    inbox.disconnectUserSockets(null)
+  } else {
+    await run('UPDATE users SET token_version = token_version + 1 WHERE id = ?', req.user.id)
+    await run('DELETE FROM device_tokens WHERE user_id = ?', req.user.id)
+    inbox.disconnectUserSockets(req.user.id)
+  }
   res.json({ ok: true })
 }))
 
@@ -541,8 +550,16 @@ api.patch('/team/:id', json, h(async (req, res) => {
   if (typeof b.password === 'string') {
     if (b.password.length < 8) throw bad('Password must be at least 8 characters.')
     await run('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?', await bcrypt.hash(b.password, 12), u.id)
+    await run('DELETE FROM device_tokens WHERE user_id = ?', u.id)
+    inbox.disconnectUserSockets(u.id)
   }
-  if ('is_active' in b) await run('UPDATE users SET is_active = ?, token_version = token_version + 1 WHERE id = ?', b.is_active ? 1 : 0, u.id)
+  if ('is_active' in b) {
+    await run('UPDATE users SET is_active = ?, token_version = token_version + 1 WHERE id = ?', b.is_active ? 1 : 0, u.id)
+    if (!b.is_active) {
+      await run('DELETE FROM device_tokens WHERE user_id = ?', u.id)
+      inbox.disconnectUserSockets(u.id)
+    }
+  }
   res.json({ data: publicUser(await one('SELECT * FROM users WHERE id = ?', u.id)) })
 }))
 

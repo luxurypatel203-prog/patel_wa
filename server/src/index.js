@@ -7,7 +7,7 @@ import cors from 'cors'
 import bcrypt from 'bcryptjs'
 import { Server } from 'socket.io'
 import { config, checkConfig } from './config.js'
-import { initDb, isTursoEnabled, one, run } from './db.js'
+import { all, initDb, isTursoEnabled, one, run } from './db.js'
 import { api } from './api.js'
 import { webhookRouter } from './webhook.js'
 import { userFromToken } from './auth.js'
@@ -67,10 +67,30 @@ io.use(async (socket, next) => {
   const user = await userFromToken(socket.handshake.auth?.token || '')
   if (!user) return next(new Error('unauthorized'))
   socket.data.user = user
+  socket.data.tokenVersion = user.token_version
   next()
 })
 io.on('connection', (socket) => socket.join('inbox'))
 setIo(io)
+
+// Periodically evict connected sockets whose account was deactivated or logged out directly in DB
+const socketAuthTimer = setInterval(async () => {
+  if (io.sockets.sockets.size === 0) return
+  try {
+    const rows = await all('SELECT id, is_active, token_version FROM users')
+    const byId = new Map(rows.map((u) => [u.id, u]))
+    for (const socket of io.sockets.sockets.values()) {
+      const u = byId.get(socket.data.user?.id)
+      if (!u || !u.is_active || u.token_version !== socket.data.tokenVersion) {
+        socket.emit('auth.logout')
+        socket.disconnect(true)
+      }
+    }
+  } catch (e) {
+    console.warn('[socket-auth]', e.message)
+  }
+}, 30000)
+socketAuthTimer.unref()
 
 server.listen(config.port, () => {
   console.log(`\n  Chat Inbox server running on ${config.appUrl}`)
