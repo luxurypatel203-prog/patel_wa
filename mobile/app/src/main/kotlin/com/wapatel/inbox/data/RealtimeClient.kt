@@ -18,6 +18,7 @@ sealed class RealtimeEvent {
   data class CallAccepted(val callId: String) : RealtimeEvent()
   data class CallTerminated(val callId: String, val reason: String) : RealtimeEvent()
   data class CallStatus(val callId: String, val status: String) : RealtimeEvent()
+  data object AuthRevoked : RealtimeEvent()
 }
 
 object RealtimeClient {
@@ -58,7 +59,14 @@ object RealtimeClient {
     val s = IO.socket(url, opts)
     s.on(Socket.EVENT_CONNECT) { _connected.value = true }
     s.on(Socket.EVENT_DISCONNECT) { _connected.value = false }
-    s.on(Socket.EVENT_CONNECT_ERROR) { _connected.value = false }
+    s.on(Socket.EVENT_CONNECT_ERROR) { args ->
+      _connected.value = false
+      val msg = (args.firstOrNull() as? Throwable)?.message ?: args.firstOrNull()?.toString().orEmpty()
+      if (msg.contains("unauthorized", ignoreCase = true)) {
+        notifyAuthRevoked()
+      }
+    }
+    s.on("auth.logout") { notifyAuthRevoked() }
 
     s.on("message.saved") { args ->
       val obj = args.firstOrNull() as? JSONObject ?: return@on
@@ -154,5 +162,11 @@ object RealtimeClient {
     activeToken = null
     activeUrl = null
     _connected.value = false
+  }
+
+  fun notifyAuthRevoked() {
+    Prefs.clearAuth()
+    disconnect()
+    _events.tryEmit(RealtimeEvent.AuthRevoked)
   }
 }

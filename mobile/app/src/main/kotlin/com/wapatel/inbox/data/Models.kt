@@ -8,6 +8,13 @@ data class UserDto(
   val email: String,
   val role: String = "agent",
   @SerializedName("is_active") val isActive: Boolean = true,
+  @SerializedName("is_primary_admin") val isPrimaryAdmin: Boolean = false,
+  @SerializedName("online_devices") val onlineDevices: Int = 0,
+  @SerializedName("push_devices") val pushDevices: Int = 0,
+)
+
+data class SingleUserResponse(
+  val data: UserDto,
 )
 
 data class LoginResponse(

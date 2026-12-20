@@ -32,7 +32,7 @@ object ApiClient {
     client.newCall(request).execute().use { res ->
       val bodyStr = res.body?.string().orEmpty()
       if (res.code == 401) {
-        Prefs.clearAuth()
+        RealtimeClient.notifyAuthRevoked()
       }
       if (!res.isSuccessful) {
         val errMsg = runCatching { gson.fromJson(bodyStr, ErrorBody::class.java)?.message }.getOrNull()
@@ -219,6 +219,26 @@ object ApiClient {
 
   suspend fun getTeam(): List<UserDto> =
     execute(authRequest("/team").get().build(), TeamResponse::class.java).data
+
+  suspend fun createUser(name: String, email: String, password: String): UserDto =
+    execute(
+      authRequest("/team").post(jsonBody(mapOf("name" to name.trim(), "email" to email.trim(), "password" to password))).build(),
+      SingleUserResponse::class.java,
+    ).data
+
+  suspend fun updateUser(userId: Long, patch: Map<String, Any?>): UserDto =
+    execute(
+      authRequest("/team/$userId").patch(jsonBody(patch)).build(),
+      SingleUserResponse::class.java,
+    ).data
+
+  suspend fun logoutUserDevices(userId: Long) {
+    execute(authRequest("/team/$userId/logout-devices").post("{}".toRequestBody(jsonMedia)).build(), Unit::class.java)
+  }
+
+  suspend fun deleteUser(userId: Long) {
+    execute(authRequest("/team/$userId").delete().build(), Unit::class.java)
+  }
 
   suspend fun getActiveCalls(): List<ActiveCallDto> =
     execute(authRequest("/calls/active").get().build(), ActiveCallsResponse::class.java).data

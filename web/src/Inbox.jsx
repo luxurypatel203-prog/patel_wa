@@ -4,7 +4,7 @@ import { subscribeInbox } from './realtime.js'
 import ChatList from './ChatList.jsx'
 import ChatView from './ChatView.jsx'
 import ContactPanel from './ContactPanel.jsx'
-import { TemplateModal, NewChatModal } from './Modals.jsx'
+import { TemplateModal, NewChatModal, AdminUsersModal } from './Modals.jsx'
 import { CallOverlay, useWhatsAppCall } from './CallOverlay.jsx'
 import { IconChat, IconLogout, IconTemplate, IconContacts, IconTeam, LogoPL } from './icons.jsx'
 import { initials } from './utils.js'
@@ -262,7 +262,16 @@ export default function Inbox({ user, onLogout }) {
         <button className="rail-btn active" aria-label="Chats" title="Chats"><IconChat size={22} /></button>
         <button className="rail-btn" aria-label="Templates" title="Templates" onClick={() => active ? setModal('template') : showError('Open a chat to send a template')}><IconTemplate size={22} /></button>
         <button className="rail-btn" aria-label="New chat" title="New chat" onClick={() => setModal('new')}><IconContacts size={22} /></button>
-        <button className="rail-btn" aria-label="Team" title={`Team: ${team.map((t) => t.name).join(', ')}`}><IconTeam size={22} /></button>
+        {user.role === 'admin' && (
+          <button
+            className={`rail-btn ${modal === 'team' ? 'active' : ''}`}
+            aria-label="Manage users"
+            title="Manage Users & Devices (Admin)"
+            onClick={() => setModal('team')}
+          >
+            <IconTeam size={22} />
+          </button>
+        )}
         <div style={{ flex: 1 }} />
         <button className="rail-btn" aria-label="Log out" title="Log out" onClick={onLogout}><IconLogout size={22} /></button>
         <div className="rail-me" title={user.name}>{initials(user.name)}</div>
@@ -332,6 +341,15 @@ export default function Inbox({ user, onLogout }) {
         />
       )}
       {modal === 'new' && <NewChatModal onClose={() => setModal(null)} onStart={startChat} />}
+      {modal === 'team' && user.role === 'admin' && (
+        <AdminUsersModal
+          currentUser={user}
+          api={api}
+          onClose={() => setModal(null)}
+          onTeamChanged={setTeam}
+          onToast={(msg) => showError(msg)}
+        />
+      )}
       <CallOverlay
         call={waCall.call}
         muted={waCall.muted}

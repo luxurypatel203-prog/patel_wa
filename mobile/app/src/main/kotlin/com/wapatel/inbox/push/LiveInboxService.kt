@@ -126,6 +126,10 @@ class LiveInboxService : Service() {
           is RealtimeEvent.CallStatus -> WebRtcCallManager.onCallStatus(ev.callId, ev.status)
           is RealtimeEvent.MessageDeleted -> {}
           is RealtimeEvent.ConversationUpdated -> {}
+          is RealtimeEvent.AuthRevoked -> {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+          }
         }
       }
     }

@@ -32,6 +32,17 @@ export function disconnectUserSockets(userId = null) {
   return count
 }
 
+/** Returns Map<userId, activeSocketCount> for currently connected realtime clients. */
+export function getOnlineCountsByUser() {
+  const counts = new Map()
+  if (!io) return counts
+  for (const socket of io.sockets.sockets.values()) {
+    const uid = socket.data.user?.id
+    if (uid != null) counts.set(uid, (counts.get(uid) || 0) + 1)
+  }
+  return counts
+}
+
 export async function emitMessage(messageId) {
   const m = await one('SELECT * FROM messages WHERE id = ?', messageId)
   if (!m || !io) return

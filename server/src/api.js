@@ -36,11 +36,19 @@ function loginLimit(req, res, next) {
 
 // ---------------------------------------------------------------- public
 api.post('/login', json, loginLimit, h(async (req, res) => {
-  const email = str(req.body?.email, 200)
+  const email = str(req.body?.email, 200).toLowerCase()
   const password = typeof req.body?.password === 'string' ? req.body.password : ''
-  const user = await one('SELECT * FROM users WHERE email = ?', email)
+  let user = await one('SELECT * FROM users WHERE email = ?', email)
   if (!user || !user.is_active || !(await bcrypt.compare(password, user.password_hash))) {
     throw bad('Wrong email or password.')
+  }
+  // Non-admin users allow only 1 active login device at a time:
+  // signing in on a new device automatically logs out the previous device.
+  if (user.role !== 'admin') {
+    await run('UPDATE users SET token_version = token_version + 1 WHERE id = ?', user.id)
+    await run('DELETE FROM device_tokens WHERE user_id = ?', user.id)
+    inbox.disconnectUserSockets(user.id)
+    user = await one('SELECT * FROM users WHERE id = ?', user.id)
   }
   res.json({ token: issueToken(user), user: publicUser(user) })
 }))
@@ -526,41 +534,107 @@ api.delete('/quick-replies/:id', h(async (req, res) => {
 // ---- team (staff logins)
 const adminOnly = (req) => { if (req.user.role !== 'admin') throw bad('Only admins can do this.', 403) }
 
-api.get('/team', h(async (req, res) => res.json({ data: (await all('SELECT * FROM users ORDER BY name')).map(publicUser) })))
+const adminTeamItem = (u, onlineCounts, pushCounts) => ({
+  ...publicUser(u),
+  is_primary_admin: u.id === 1,
+  online_devices: onlineCounts.get(u.id) || 0,
+  push_devices: pushCounts.get(u.id) || 0,
+})
+
+api.get('/team', h(async (req, res) => {
+  if (req.user.role !== 'admin') {
+    const active = await all('SELECT * FROM users WHERE is_active = 1 ORDER BY name')
+    return res.json({ data: active.map(publicUser) })
+  }
+  const [rows, pushRows] = await Promise.all([
+    all(`SELECT * FROM users ORDER BY CASE WHEN id = 1 THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END, id ASC`),
+    all('SELECT user_id, COUNT(*) AS n FROM device_tokens GROUP BY user_id'),
+  ])
+  const onlineCounts = inbox.getOnlineCountsByUser()
+  const pushCounts = new Map(pushRows.map((r) => [Number(r.user_id), Number(r.n || 0)]))
+  res.json({ data: rows.map((u) => adminTeamItem(u, onlineCounts, pushCounts)) })
+}))
 
 api.post('/team', json, h(async (req, res) => {
   adminOnly(req)
   const name = str(req.body?.name, 120), email = str(req.body?.email, 200).toLowerCase()
   const password = typeof req.body?.password === 'string' ? req.body.password : ''
-  const role = req.body?.role === 'admin' ? 'admin' : 'agent'
+  const role = 'agent'
   if (!name || !/^\S+@\S+\.\S+$/.test(email)) throw bad('Name and a valid email are required.')
   if (password.length < 8) throw bad('Password must be at least 8 characters.')
   if (await one('SELECT id FROM users WHERE email = ?', email)) throw bad('This email already has a login.')
   const r = await run('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)', name, email, await bcrypt.hash(password, 12), role)
-  res.json({ data: publicUser(await one('SELECT * FROM users WHERE id = ?', Number(r.lastInsertRowid))) })
+  const created = await one('SELECT * FROM users WHERE id = ?', Number(r.lastInsertRowid))
+  res.json({ data: adminTeamItem(created, inbox.getOnlineCountsByUser(), new Map()) })
 }))
 
 api.patch('/team/:id', json, h(async (req, res) => {
   adminOnly(req)
   const u = await one('SELECT * FROM users WHERE id = ?', Number(req.params.id))
-  if (!u) throw bad('Staff member not found.', 404)
+  if (!u) throw bad('User not found.', 404)
   const b = req.body || {}
-  if (b.name) await run('UPDATE users SET name = ? WHERE id = ?', str(b.name, 120), u.id)
-  if (b.role) await run('UPDATE users SET role = ? WHERE id = ?', b.role === 'admin' ? 'admin' : 'agent', u.id)
-  if (typeof b.password === 'string') {
+  let revokeDevices = false
+
+  if (typeof b.name === 'string' && str(b.name, 120)) {
+    await run('UPDATE users SET name = ? WHERE id = ?', str(b.name, 120), u.id)
+  }
+  if (typeof b.email === 'string') {
+    const email = str(b.email, 200).toLowerCase()
+    if (!/^\S+@\S+\.\S+$/.test(email)) throw bad('Enter a valid email / login ID.')
+    if (email !== u.email.toLowerCase()) {
+      if (await one('SELECT id FROM users WHERE email = ? AND id != ?', email, u.id)) {
+        throw bad('This email already has a login.')
+      }
+      await run('UPDATE users SET email = ? WHERE id = ?', email, u.id)
+      revokeDevices = true
+    }
+  }
+  if (b.role) {
+    if (u.id === 1 && b.role !== 'admin') throw bad('Permanent admin account cannot be demoted.')
+    if (u.id !== 1) await run('UPDATE users SET role = ? WHERE id = ?', 'agent', u.id)
+  }
+  if (typeof b.password === 'string' && b.password.length > 0) {
     if (b.password.length < 8) throw bad('Password must be at least 8 characters.')
-    await run('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?', await bcrypt.hash(b.password, 12), u.id)
+    await run('UPDATE users SET password_hash = ? WHERE id = ?', await bcrypt.hash(b.password, 12), u.id)
+    revokeDevices = true
+  }
+  if ('is_active' in b) {
+    if (u.id === 1 && !b.is_active) throw bad('Permanent admin account cannot be disabled.')
+    await run('UPDATE users SET is_active = ? WHERE id = ?', b.is_active ? 1 : 0, u.id)
+    if (!b.is_active) revokeDevices = true
+  }
+
+  if (revokeDevices) {
+    await run('UPDATE users SET token_version = token_version + 1 WHERE id = ?', u.id)
     await run('DELETE FROM device_tokens WHERE user_id = ?', u.id)
     inbox.disconnectUserSockets(u.id)
   }
-  if ('is_active' in b) {
-    await run('UPDATE users SET is_active = ?, token_version = token_version + 1 WHERE id = ?', b.is_active ? 1 : 0, u.id)
-    if (!b.is_active) {
-      await run('DELETE FROM device_tokens WHERE user_id = ?', u.id)
-      inbox.disconnectUserSockets(u.id)
-    }
-  }
-  res.json({ data: publicUser(await one('SELECT * FROM users WHERE id = ?', u.id)) })
+
+  const updated = await one('SELECT * FROM users WHERE id = ?', u.id)
+  const pushRow = await one('SELECT COUNT(*) AS n FROM device_tokens WHERE user_id = ?', u.id)
+  const pushCounts = new Map([[u.id, Number(pushRow?.n || 0)]])
+  res.json({ data: adminTeamItem(updated, inbox.getOnlineCountsByUser(), pushCounts) })
+}))
+
+api.post('/team/:id/logout-devices', h(async (req, res) => {
+  adminOnly(req)
+  const u = await one('SELECT * FROM users WHERE id = ?', Number(req.params.id))
+  if (!u) throw bad('User not found.', 404)
+  await run('UPDATE users SET token_version = token_version + 1 WHERE id = ?', u.id)
+  await run('DELETE FROM device_tokens WHERE user_id = ?', u.id)
+  const disconnected = inbox.disconnectUserSockets(u.id)
+  res.json({ ok: true, disconnected })
+}))
+
+api.delete('/team/:id', h(async (req, res) => {
+  adminOnly(req)
+  const u = await one('SELECT * FROM users WHERE id = ?', Number(req.params.id))
+  if (!u) throw bad('User not found.', 404)
+  if (u.id === 1 || u.role === 'admin') throw bad('Permanent admin account cannot be deleted.')
+  inbox.disconnectUserSockets(u.id)
+  await run('DELETE FROM device_tokens WHERE user_id = ?', u.id)
+  await run('DELETE FROM users WHERE id = ?', u.id)
+  res.json({ ok: true })
 }))
 
 // ---- WhatsApp Business Calling

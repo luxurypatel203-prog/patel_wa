@@ -113,6 +113,7 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
           is RealtimeEvent.CallAccepted -> WebRtcCallManager.onSocketCallAccepted(ev.callId)
           is RealtimeEvent.CallTerminated -> WebRtcCallManager.onCallTerminated(ev.callId)
           is RealtimeEvent.CallStatus -> WebRtcCallManager.onCallStatus(ev.callId, ev.status)
+          is RealtimeEvent.AuthRevoked -> onRemoteLogout()
         }
       }
     }
@@ -163,18 +164,116 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
       val fcm = Prefs.fcmToken
       if (!fcm.isNullOrBlank()) ApiClient.unregisterDevice(fcm)
       ApiClient.logout()
-      LiveInboxService.stop(getApplication())
-      RealtimeClient.disconnect()
-      Prefs.clearAuth()
-      Prefs.openConversationId = null
-      _user.value = null
-      _activeConversationId.value = null
-      _conversations.value = emptyList()
-      _totalConversations.value = 0
-      _hasMoreConversations.value = false
-      _messagesByConv.value = emptyMap()
-      _hasMoreMessagesByConv.value = emptyMap()
-      convPage = 1
+      clearSessionState()
+    }
+  }
+
+  private fun onRemoteLogout() {
+    val wasLoggedIn = _user.value != null
+    clearSessionState()
+    if (wasLoggedIn) {
+      showToast("Logged out (signed in on another device or session ended)")
+    }
+  }
+
+  private fun clearSessionState() {
+    LiveInboxService.stop(getApplication())
+    RealtimeClient.disconnect()
+    Prefs.clearAuth()
+    Prefs.openConversationId = null
+    _user.value = null
+    _activeConversationId.value = null
+    _conversations.value = emptyList()
+    _totalConversations.value = 0
+    _hasMoreConversations.value = false
+    _messagesByConv.value = emptyMap()
+    _hasMoreMessagesByConv.value = emptyMap()
+    convPage = 1
+  }
+
+  fun refreshTeam() {
+    viewModelScope.launch {
+      runCatching { _team.value = ApiClient.getTeam() }
+        .onFailure { showToast(it.message) }
+    }
+  }
+
+  fun adminAddUser(name: String, email: String, password: String, onDone: () -> Unit) {
+    viewModelScope.launch {
+      try {
+        ApiClient.createUser(name, email, password)
+        _team.value = ApiClient.getTeam()
+        showToast("User added: ${email.trim().lowercase()}")
+        onDone()
+      } catch (e: Exception) {
+        showToast(e.message)
+      }
+    }
+  }
+
+  fun adminUpdateUser(
+    userId: Long,
+    name: String,
+    email: String,
+    password: String?,
+    isActive: Boolean? = null,
+    onDone: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      try {
+        val patch = mutableMapOf<String, Any?>(
+          "name" to name.trim(),
+          "email" to email.trim(),
+        )
+        if (!password.isNullOrBlank()) patch["password"] = password
+        if (isActive != null) patch["is_active"] = isActive
+        ApiClient.updateUser(userId, patch)
+        _team.value = ApiClient.getTeam()
+        showToast("Updated user ${email.trim().lowercase()}")
+        onDone()
+      } catch (e: Exception) {
+        showToast(e.message)
+      }
+    }
+  }
+
+  fun adminToggleUserActive(target: UserDto) {
+    viewModelScope.launch {
+      try {
+        ApiClient.updateUser(target.id, mapOf("is_active" to !target.isActive))
+        _team.value = ApiClient.getTeam()
+        showToast("${target.email} ${if (target.isActive) "disabled & logged out" else "enabled"}")
+      } catch (e: Exception) {
+        showToast(e.message)
+      }
+    }
+  }
+
+  fun adminLogoutUserDevices(target: UserDto) {
+    viewModelScope.launch {
+      try {
+        ApiClient.logoutUserDevices(target.id)
+        if (target.id == _user.value?.id) {
+          onRemoteLogout()
+        } else {
+          _team.value = ApiClient.getTeam()
+          showToast("Logged out all devices for ${target.email}")
+        }
+      } catch (e: Exception) {
+        showToast(e.message)
+      }
+    }
+  }
+
+  fun adminDeleteUser(target: UserDto) {
+    viewModelScope.launch {
+      try {
+        ApiClient.deleteUser(target.id)
+        _team.value = ApiClient.getTeam()
+        showToast("Deleted user ${target.email}")
+      } catch (e: Exception) {
+        showToast(e.message)
+      }
     }
   }
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { IconLocate, IconPin, IconRefresh, IconSearch, IconSend, IconX } from './icons.jsx'
+import { IconLocate, IconLogout, IconPin, IconPlus, IconRefresh, IconSearch, IconSend, IconTrash, IconX } from './icons.jsx'
 
 function Modal({ title, onClose, children }) {
   return (
@@ -84,6 +84,314 @@ export function NewChatModal({ onClose, onStart }) {
         <p className="muted small">WhatsApp only allows a template as the first message to a new customer.</p>
         <button className="btn-primary">Continue to template</button>
       </form>
+    </Modal>
+  )
+}
+
+export function AdminUsersModal({ currentUser, onClose, api, onTeamChanged, onToast }) {
+  const [users, setUsers] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [busyId, setBusyId] = useState(null)
+  const [err, setErr] = useState('')
+
+  // Edit state
+  const [editId, setEditId] = useState(null)
+  const [editName, setEditName] = useState('')
+  const [editEmail, setEditEmail] = useState('')
+  const [editPassword, setEditPassword] = useState('')
+  const [showEditPw, setShowEditPw] = useState(false)
+
+  // Add user state
+  const [addOpen, setAddOpen] = useState(false)
+  const [newName, setNewName] = useState('')
+  const [newEmail, setNewEmail] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [showNewPw, setShowNewPw] = useState(false)
+  const [adding, setAdding] = useState(false)
+
+  const loadUsers = async () => {
+    setLoading(true)
+    setErr('')
+    try {
+      const r = await api.get('/team')
+      setUsers(r.data || [])
+      onTeamChanged?.(r.data || [])
+    } catch (e) {
+      setErr(e.message || 'Failed to load users.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { loadUsers() }, [])
+
+  const startEdit = (u) => {
+    setErr('')
+    setEditId(u.id)
+    setEditName(u.name || '')
+    setEditEmail(u.email || '')
+    setEditPassword('')
+    setShowEditPw(false)
+  }
+
+  const saveEdit = async (e, u) => {
+    e.preventDefault()
+    setBusyId(u.id)
+    setErr('')
+    try {
+      const body = { name: editName.trim(), email: editEmail.trim() }
+      if (editPassword) body.password = editPassword
+      await api.patch(`/team/${u.id}`, body)
+      setEditId(null)
+      setEditPassword('')
+      onToast?.(`Updated login details for ${body.email}`)
+      await loadUsers()
+    } catch (ex) {
+      setErr(ex.message || 'Could not update user.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const logoutUserDevices = async (u) => {
+    setBusyId(u.id)
+    setErr('')
+    try {
+      await api.post(`/team/${u.id}/logout-devices`, {})
+      onToast?.(`Logged out all devices for ${u.email}`)
+      if (u.id === currentUser?.id) {
+        window.dispatchEvent(new Event('auth:logout'))
+        return
+      }
+      await loadUsers()
+    } catch (ex) {
+      setErr(ex.message || 'Failed to logout devices.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const toggleActive = async (u) => {
+    setBusyId(u.id)
+    setErr('')
+    try {
+      await api.patch(`/team/${u.id}`, { is_active: !u.is_active })
+      onToast?.(`${u.email} ${u.is_active ? 'disabled & logged out' : 'enabled'}`)
+      await loadUsers()
+    } catch (ex) {
+      setErr(ex.message || 'Could not change user status.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const removeUser = async (u) => {
+    if (!window.confirm(`Delete user "${u.name}" (${u.email})?`)) return
+    setBusyId(u.id)
+    setErr('')
+    try {
+      await api.del(`/team/${u.id}`)
+      onToast?.(`Deleted user ${u.email}`)
+      await loadUsers()
+    } catch (ex) {
+      setErr(ex.message || 'Could not delete user.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleAddUser = async (e) => {
+    e.preventDefault()
+    setAdding(true)
+    setErr('')
+    try {
+      await api.post('/team', {
+        name: newName.trim(),
+        email: newEmail.trim(),
+        password: newPassword,
+      })
+      onToast?.(`User added: ${newEmail.trim().toLowerCase()}`)
+      setNewName('')
+      setNewEmail('')
+      setNewPassword('')
+      setAddOpen(false)
+      await loadUsers()
+    } catch (ex) {
+      setErr(ex.message || 'Could not add user.')
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  return (
+    <Modal title="User & Device Management (Admin)" onClose={onClose}>
+      <div className="admin-users-wrap">
+        <div className="admin-users-bar">
+          <p className="muted small" style={{ margin: 0 }}>
+            Admin stays permanent. Regular users allow <strong>1 active device</strong> at a time — signing in on another device automatically logs out the previous device.
+          </p>
+          <div className="admin-bar-actions">
+            <button type="button" className="btn-soft small-btn" onClick={loadUsers} disabled={loading}>
+              <IconRefresh size={14} /> Refresh
+            </button>
+            <button type="button" className="btn-primary small-btn" onClick={() => { setAddOpen((v) => !v); setErr('') }}>
+              <IconPlus size={14} /> {addOpen ? 'Cancel' : 'Add User'}
+            </button>
+          </div>
+        </div>
+
+        {err && <div className="form-error" role="alert">{err}</div>}
+
+        {addOpen && (
+          <form className="admin-card add-card" onSubmit={handleAddUser}>
+            <div className="admin-card-title">Create New User Login</div>
+            <div className="admin-grid">
+              <label className="field">
+                <span>Name</span>
+                <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Patel Staff" required />
+              </label>
+              <label className="field">
+                <span>Login Email / ID</span>
+                <input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="user@gmail.com" required />
+              </label>
+              <label className="field">
+                <span>Password (min 8 chars)</span>
+                <div className="pw-row">
+                  <input
+                    type={showNewPw ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    minLength={8}
+                    placeholder="Enter password"
+                    required
+                  />
+                  <button type="button" className="btn-soft small-btn" onClick={() => setShowNewPw((v) => !v)}>
+                    {showNewPw ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+              </label>
+            </div>
+            <div className="admin-form-foot">
+              <button type="submit" className="btn-primary small-btn" disabled={adding}>
+                {adding ? 'Creating…' : 'Create User'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="admin-user-list">
+          {loading && users.length === 0 ? (
+            <p className="muted center pad">Loading users…</p>
+          ) : users.map((u) => {
+            const isPermAdmin = u.is_primary_admin || u.id === 1 || u.role === 'admin'
+            const isEditing = editId === u.id
+            const busy = busyId === u.id
+            return (
+              <div key={u.id} className={`admin-card ${!u.is_active ? 'inactive' : ''}`}>
+                <div className="admin-user-top">
+                  <div className="admin-user-meta">
+                    <div className="admin-user-name-row">
+                      <strong>{u.name}</strong>
+                      <span className={`role-pill ${isPermAdmin ? 'admin' : 'agent'}`}>
+                        {isPermAdmin ? 'Permanent Admin' : 'User · 1 Device'}
+                      </span>
+                      {!u.is_active ? (
+                        <span className="status-pill off">Disabled</span>
+                      ) : u.online_devices > 0 ? (
+                        <span className="status-pill live">Online ({u.online_devices})</span>
+                      ) : (
+                        <span className="status-pill idle">Active</span>
+                      )}
+                    </div>
+                    <div className="admin-user-email">{u.email}</div>
+                  </div>
+
+                  <div className="admin-user-btns">
+                    <button
+                      type="button"
+                      className="btn-soft small-btn"
+                      disabled={busy}
+                      onClick={() => (isEditing ? setEditId(null) : startEdit(u))}
+                    >
+                      {isEditing ? 'Close' : 'Change ID / Password'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-outline small-btn"
+                      disabled={busy}
+                      onClick={() => logoutUserDevices(u)}
+                      title="Force logout all logged-in devices for this user"
+                    >
+                      <IconLogout size={14} /> Logout Devices
+                    </button>
+                    {!isPermAdmin && (
+                      <>
+                        <button
+                          type="button"
+                          className={`btn-outline small-btn ${u.is_active ? 'danger' : ''}`}
+                          disabled={busy}
+                          onClick={() => toggleActive(u)}
+                        >
+                          {u.is_active ? 'Disable' : 'Enable'}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn danger-icon"
+                          style={{ width: 32, height: 32 }}
+                          disabled={busy}
+                          title="Delete user"
+                          onClick={() => removeUser(u)}
+                        >
+                          <IconTrash size={16} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {isEditing && (
+                  <form className="admin-edit-form" onSubmit={(e) => saveEdit(e, u)}>
+                    <div className="admin-grid">
+                      <label className="field">
+                        <span>Name</span>
+                        <input value={editName} onChange={(e) => setEditName(e.target.value)} required />
+                      </label>
+                      <label className="field">
+                        <span>Login Email / ID</span>
+                        <input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} required />
+                      </label>
+                      <label className="field">
+                        <span>New Password (leave blank to keep same)</span>
+                        <div className="pw-row">
+                          <input
+                            type={showEditPw ? 'text' : 'password'}
+                            value={editPassword}
+                            onChange={(e) => setEditPassword(e.target.value)}
+                            minLength={8}
+                            placeholder="New password (8+ chars)"
+                          />
+                          <button type="button" className="btn-soft small-btn" onClick={() => setShowEditPw((v) => !v)}>
+                            {showEditPw ? 'Hide' : 'Show'}
+                          </button>
+                        </div>
+                      </label>
+                    </div>
+                    <div className="admin-form-foot">
+                      <span className="muted small">Changing Email or Password automatically logs out old devices.</span>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button type="button" className="btn-outline small-btn" onClick={() => setEditId(null)}>Cancel</button>
+                        <button type="submit" className="btn-primary small-btn" disabled={busy}>
+                          {busy ? 'Saving…' : 'Save Changes'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      </div>
     </Modal>
   )
 }

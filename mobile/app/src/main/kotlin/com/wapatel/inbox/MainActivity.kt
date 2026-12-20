@@ -225,6 +225,13 @@ class MainActivity : ComponentActivity() {
                   onOpenChat = { vm.openConversation(it) },
                   onNewChat = { phone, name, done -> vm.startNewChat(phone, name, done) },
                   onLogout = { vm.logout() },
+                  team = team,
+                  onRefreshTeam = { vm.refreshTeam() },
+                  onAdminAddUser = { name, email, pw, done -> vm.adminAddUser(name, email, pw, done) },
+                  onAdminUpdateUser = { id, name, email, pw, done -> vm.adminUpdateUser(id, name, email, pw, onDone = done) },
+                  onAdminToggleActive = { vm.adminToggleUserActive(it) },
+                  onAdminLogoutDevices = { vm.adminLogoutUserDevices(it) },
+                  onAdminDeleteUser = { vm.adminDeleteUser(it) },
                 )
               }
             }

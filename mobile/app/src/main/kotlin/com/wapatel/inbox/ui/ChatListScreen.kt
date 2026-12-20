@@ -29,19 +29,27 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,9 +62,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.verticalScroll
 import com.wapatel.inbox.data.ConversationDto
 import com.wapatel.inbox.data.UserDto
 import com.wapatel.inbox.ui.theme.WaAccent
@@ -96,8 +109,16 @@ fun ChatListScreen(
   onOpenChat: (Long) -> Unit,
   onNewChat: (phone: String, name: String, onDone: () -> Unit) -> Unit,
   onLogout: () -> Unit,
+  team: List<UserDto> = emptyList(),
+  onRefreshTeam: () -> Unit = {},
+  onAdminAddUser: (name: String, email: String, password: String, onDone: () -> Unit) -> Unit = { _, _, _, _ -> },
+  onAdminUpdateUser: (userId: Long, name: String, email: String, password: String?, onDone: () -> Unit) -> Unit = { _, _, _, _, _ -> },
+  onAdminToggleActive: (UserDto) -> Unit = {},
+  onAdminLogoutDevices: (UserDto) -> Unit = {},
+  onAdminDeleteUser: (UserDto) -> Unit = {},
 ) {
   var showNewDialog by remember { mutableStateOf(false) }
+  var showAdminUsers by remember { mutableStateOf(false) }
   var searchOpen by remember { mutableStateOf(false) }
 
   Scaffold(
@@ -161,6 +182,14 @@ fun ChatListScreen(
           }
           IconButton(onClick = onRefresh) {
             Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
+          }
+          if (user.role == "admin") {
+            IconButton(onClick = {
+              onRefreshTeam()
+              showAdminUsers = true
+            }) {
+              Icon(Icons.Default.ManageAccounts, contentDescription = "Manage users", tint = Color.White)
+            }
           }
           IconButton(onClick = onLogout) {
             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Log out", tint = Color.White)
@@ -244,6 +273,19 @@ fun ChatListScreen(
     NewChatDialog(
       onDismiss = { showNewDialog = false },
       onStart = { phone, name -> onNewChat(phone, name) { showNewDialog = false } },
+    )
+  }
+
+  if (showAdminUsers && user.role == "admin") {
+    AdminUsersDialog(
+      team = team,
+      onDismiss = { showAdminUsers = false },
+      onRefresh = onRefreshTeam,
+      onAddUser = onAdminAddUser,
+      onUpdateUser = onAdminUpdateUser,
+      onToggleActive = onAdminToggleActive,
+      onLogoutDevices = onAdminLogoutDevices,
+      onDeleteUser = onAdminDeleteUser,
     )
   }
 }
@@ -405,6 +447,296 @@ fun avatarPalette(id: Long): Pair<Color, Color> {
 
 private val timeFmt = DateTimeFormatter.ofPattern("h:mm a")
 private val dateFmt = DateTimeFormatter.ofPattern("dd MMM")
+
+@Composable
+private fun AdminUsersDialog(
+  team: List<UserDto>,
+  onDismiss: () -> Unit,
+  onRefresh: () -> Unit,
+  onAddUser: (name: String, email: String, password: String, onDone: () -> Unit) -> Unit,
+  onUpdateUser: (userId: Long, name: String, email: String, password: String?, onDone: () -> Unit) -> Unit,
+  onToggleActive: (UserDto) -> Unit,
+  onLogoutDevices: (UserDto) -> Unit,
+  onDeleteUser: (UserDto) -> Unit,
+) {
+  var addOpen by remember { mutableStateOf(false) }
+  var newName by remember { mutableStateOf("") }
+  var newEmail by remember { mutableStateOf("") }
+  var newPassword by remember { mutableStateOf("") }
+  var showNewPw by remember { mutableStateOf(false) }
+
+  var editUserId by remember { mutableStateOf<Long?>(null) }
+  var editName by remember { mutableStateOf("") }
+  var editEmail by remember { mutableStateOf("") }
+  var editPassword by remember { mutableStateOf("") }
+  var showEditPw by remember { mutableStateOf(false) }
+  var confirmDeleteUser by remember { mutableStateOf<UserDto?>(null) }
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      modifier = Modifier
+        .fillMaxSize()
+        .windowInsetsPadding(WindowInsets.statusBars)
+        .navigationBarsPadding(),
+      color = WaBg,
+    ) {
+      Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(WaRail)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Users & Devices (Admin)",
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            modifier = Modifier.weight(1f).padding(start = 6.dp),
+          )
+          IconButton(onClick = onRefresh) {
+            Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
+          }
+          IconButton(onClick = onDismiss) {
+            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+          }
+        }
+
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFF2FBF8)),
+            shape = RoundedCornerShape(12.dp),
+          ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(
+                text = "Admin is permanent. Regular users can stay logged in on 1 device at a time (new login automatically logs out previous device).",
+                fontSize = 12.5.sp,
+                color = Color(0xFF0B5E4C),
+              )
+              Button(
+                onClick = { addOpen = !addOpen },
+                colors = ButtonDefaults.buttonColors(containerColor = WaAccent),
+                shape = RoundedCornerShape(8.dp),
+              ) {
+                Text(if (addOpen) "Cancel" else "+ Add New User", fontSize = 13.sp)
+              }
+            }
+          }
+
+          if (addOpen) {
+            Card(
+              colors = CardDefaults.cardColors(containerColor = Color.White),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Create User Login", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                OutlinedTextField(
+                  value = newName,
+                  onValueChange = { newName = it },
+                  label = { Text("Name") },
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                  value = newEmail,
+                  onValueChange = { newEmail = it },
+                  label = { Text("Login Email / ID") },
+                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                  value = newPassword,
+                  onValueChange = { newPassword = it },
+                  label = { Text("Password (8+ chars)") },
+                  singleLine = true,
+                  visualTransformation = if (showNewPw) VisualTransformation.None else PasswordVisualTransformation(),
+                  trailingIcon = {
+                    IconButton(onClick = { showNewPw = !showNewPw }) {
+                      Icon(if (showNewPw) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                    }
+                  },
+                  modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                  onClick = {
+                    onAddUser(newName, newEmail, newPassword) {
+                      newName = ""
+                      newEmail = ""
+                      newPassword = ""
+                      addOpen = false
+                    }
+                  },
+                  enabled = newName.isNotBlank() && newEmail.isNotBlank() && newPassword.length >= 8,
+                  colors = ButtonDefaults.buttonColors(containerColor = WaAccent),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Text("Create User")
+                }
+              }
+            }
+          }
+
+          team.forEach { u ->
+            val isPermAdmin = u.isPrimaryAdmin || u.id == 1L || u.role == "admin"
+            val isEditing = editUserId == u.id
+            Card(
+              colors = CardDefaults.cardColors(containerColor = Color.White),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                      Text(u.name, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                      TagBadge(
+                        text = if (isPermAdmin) "Permanent Admin" else "User · 1 Device",
+                        bg = if (isPermAdmin) Color(0xFFD8F3EA) else Color(0xFFEEF2F6),
+                        fg = if (isPermAdmin) Color(0xFF075C49) else Color(0xFF3B4A54),
+                      )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(u.email, fontSize = 13.sp, color = WaMuted)
+                  }
+                  TagBadge(
+                    text = when {
+                      !u.isActive -> "Disabled"
+                      u.onlineDevices > 0 -> "Online (${u.onlineDevices})"
+                      else -> "Active"
+                    },
+                    bg = when {
+                      !u.isActive -> Color(0xFFFFE4E6)
+                      u.onlineDevices > 0 -> Color(0xFFDCFCE7)
+                      else -> Color(0xFFF1F5F9)
+                    },
+                    fg = when {
+                      !u.isActive -> Color(0xFFA11D33)
+                      u.onlineDevices > 0 -> Color(0xFF166534)
+                      else -> Color(0xFF475569)
+                    },
+                  )
+                }
+
+                Row(
+                  modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  OutlinedButton(
+                    onClick = {
+                      if (isEditing) {
+                        editUserId = null
+                      } else {
+                        editUserId = u.id
+                        editName = u.name
+                        editEmail = u.email
+                        editPassword = ""
+                        showEditPw = false
+                      }
+                    },
+                  ) {
+                    Text(if (isEditing) "Close" else "Change ID / Password", fontSize = 12.sp)
+                  }
+                  OutlinedButton(onClick = { onLogoutDevices(u) }) {
+                    Text("Logout Devices", fontSize = 12.sp)
+                  }
+                  if (!isPermAdmin) {
+                    OutlinedButton(onClick = { onToggleActive(u) }) {
+                      Text(if (u.isActive) "Disable" else "Enable", fontSize = 12.sp, color = if (u.isActive) Color(0xFFC0392B) else WaAccent)
+                    }
+                    IconButton(onClick = { confirmDeleteUser = u }) {
+                      Icon(Icons.Default.Delete, contentDescription = "Delete user", tint = Color(0xFFC0392B))
+                    }
+                  }
+                }
+
+                if (isEditing) {
+                  HorizontalDivider(color = WaBorder)
+                  OutlinedTextField(
+                    value = editName,
+                    onValueChange = { editName = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                  )
+                  OutlinedTextField(
+                    value = editEmail,
+                    onValueChange = { editEmail = it },
+                    label = { Text("Login Email / ID") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                  )
+                  OutlinedTextField(
+                    value = editPassword,
+                    onValueChange = { editPassword = it },
+                    label = { Text("New Password (blank = keep same)") },
+                    singleLine = true,
+                    visualTransformation = if (showEditPw) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                      IconButton(onClick = { showEditPw = !showEditPw }) {
+                        Icon(if (showEditPw) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                      }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                  )
+                  Button(
+                    onClick = {
+                      onUpdateUser(u.id, editName, editEmail, editPassword.takeIf { it.isNotBlank() }) {
+                        editUserId = null
+                        editPassword = ""
+                      }
+                    },
+                    enabled = editName.isNotBlank() && editEmail.isNotBlank() && (editPassword.isEmpty() || editPassword.length >= 8),
+                    colors = ButtonDefaults.buttonColors(containerColor = WaAccent),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Text("Save Changes")
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  confirmDeleteUser?.let { target ->
+    AlertDialog(
+      onDismissRequest = { confirmDeleteUser = null },
+      title = { Text("Delete User?") },
+      text = { Text("Delete ${target.name} (${target.email}) and log out their devices?") },
+      confirmButton = {
+        Button(
+          onClick = {
+            onDeleteUser(target)
+            confirmDeleteUser = null
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD93025)),
+        ) {
+          Text("Delete")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { confirmDeleteUser = null }) { Text("Cancel") }
+      },
+    )
+  }
+}
 
 fun formatListTime(iso: String?): String {
   if (iso.isNullOrBlank()) return ""
